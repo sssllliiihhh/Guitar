@@ -185,24 +185,25 @@
         <!-- Practice / Riff Repeater / Live Tone Switcher Toolbar -->
         <Border Grid.Row="1" Classes="card" Padding="12,8" Margin="0,0,0,10">
           <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Button Content="⏸ Пауза (Esc)" Command="{Binding TogglePauseCommand}" Margin="0,0,8,0" />
-            <Button Content="↺ Рестарт" Command="{Binding RestartSongCommand}" Margin="0,0,12,0" />
+            <Button Content="{Binding PauseButtonText}" Command="{Binding TogglePauseCommand}" Margin="0,0,8,0" />
+            <Button Content="↺ Рестарт" Command="{Binding RestartSongCommand}" Margin="0,0,8,0" />
+            <Button Content="{Binding InputMuteButtonText}" Command="{Binding ToggleInputMuteCommand}" Margin="0,0,12,0" />
 
             <TextBlock Text="Скорость:" VerticalAlignment="Center" Foreground="#94A3B8" Margin="0,0,6,0" />
-            <Slider Minimum="0.5" Maximum="1.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Width="100" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding PlaybackSpeed, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#38BDF8" Margin="6,0,14,0" />
+            <Slider Minimum="0.5" Maximum="1.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Width="95" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding PlaybackSpeed, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#38BDF8" Margin="6,0,12,0" />
 
             <TextBlock Text="Пресет:" VerticalAlignment="Center" Foreground="#94A3B8" Margin="0,0,6,0" />
-            <ComboBox ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" Width="190" Margin="0,0,10,0">
+            <ComboBox ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" Width="175" Margin="0,0,8,0">
               <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="core:GuitarTonePreset">
                   <TextBlock Text="{Binding Name}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>
             </ComboBox>
-            <CheckBox Content="🔊 Колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="0,0,12,0" />
+            <CheckBox Content="🔊 Колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="0,0,10,0" />
 
-            <ComboBox ItemsSource="{Binding CurrentSongSections}" SelectedItem="{Binding SelectedSection}" Width="125" Margin="0,0,6,0">
+            <ComboBox ItemsSource="{Binding CurrentSongSections}" SelectedItem="{Binding SelectedSection}" Width="115" Margin="0,0,6,0">
               <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="core:Section">
                   <TextBlock Text="{Binding Name}" />
@@ -234,6 +235,7 @@
               </StackPanel>
 
               <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <Button Classes="accent" Content="← Вернуться в игру" Command="{Binding NavigateCommand}" CommandParameter="Play" IsVisible="{Binding IsSessionActive}" />
                 <Button Classes="primary" Content="{Binding PreviewButtonText}" Command="{Binding ToggleSongPreviewCommand}" />
                 <Button Content="■" Command="{Binding StopSongPreviewCommand}" />
                 <Button Classes="accent" Content="🎸 Живой джем" Command="{Binding ToggleLiveJamMonitorCommand}" />
@@ -662,7 +664,10 @@
         <StackPanel Spacing="16" MaxWidth="760" HorizontalAlignment="Left">
           <Border Classes="card">
             <StackPanel Spacing="12">
-              <TextBlock Text="Аудиоинтерфейс и драйвер" FontSize="20" FontWeight="Bold" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Аудиоинтерфейс и драйвер" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="accent" Content="← Вернуться в игру" Command="{Binding NavigateCommand}" CommandParameter="Play" IsVisible="{Binding IsSessionActive}" />
+              </Grid>
 
               <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Драйвер / Бэкенд:" VerticalAlignment="Center" />

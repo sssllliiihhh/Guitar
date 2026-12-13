@@ -614,6 +614,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void ToggleLiveJamMonitor()
     {
+        if (_session is not null && _session.IsRunning)
+        {
+            StatusMessage = "Живой звук гитары уже идёт в активной игре — крутите ручки, эффект слышен сразу!";
+            return;
+        }
+
         if (IsLiveJamRunning)
         {
             StopLiveMonitor();
@@ -634,11 +640,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double _liveAccuracy = 100.0;
     [ObservableProperty] private double _playbackSpeed = 1.0;
     [ObservableProperty] private bool _isPaused;
+    [ObservableProperty] private bool _isInputMuted;
+    [ObservableProperty] private bool _isSessionActive;
     [ObservableProperty] private bool _metronomeEnabled = true;
     [ObservableProperty] private bool _riffRepeaterEnabled;
     [ObservableProperty] private int _repeaterLoops;
     [ObservableProperty] private Section? _selectedSection;
     public ObservableCollection<Section> CurrentSongSections { get; } = [];
+
+    public string PauseButtonText => IsPaused ? "▶ Продолжить (Space)" : "⏸ Пауза (Space)";
+    public string InputMuteButtonText => IsInputMuted ? "🔇 Микрофон: ВЫКЛ" : "🎤 Микрофон: ВКЛ";
 
     public Song? CurrentSong { get; private set; }
     public GameSession? ActiveSession => _session;
@@ -649,6 +660,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public event Action? SessionStopped;
 
     partial void OnPlaybackSpeedChanged(double value) => _session?.SetSpeed(value);
+    partial void OnIsPausedChanged(bool value) => OnPropertyChanged(nameof(PauseButtonText));
+    partial void OnIsInputMutedChanged(bool value)
+    {
+        _session?.SetInputMuted(value);
+        OnPropertyChanged(nameof(InputMuteButtonText));
+    }
+    partial void OnMetronomeEnabledChanged(bool value) => _session?.SetMetronomeAudio(value, MetronomeVolume);
+    partial void OnMetronomeVolumeChanged(float value) => _session?.SetMetronomeAudio(MetronomeEnabled, value);
+    partial void OnBackingEnabledChanged(bool value) => _session?.SetBackingAudio(value, BackingVolume);
+    partial void OnBackingVolumeChanged(float value) => _session?.SetBackingAudio(BackingEnabled, value);
 
     // --- Results Screen ---
     [ObservableProperty] private SessionResult? _lastResult;
@@ -793,9 +814,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void Navigate(string screen)
     {
-        if (ActiveScreen == "Play" && screen != "Play")
+        // Keep active music/gameplay running when visiting Tone Studio or Audio Settings!
+        // Only stop gameplay if entering Tuner (which needs exclusive mic access) or Library.
+        if (screen is "Tuner" or "Library" or "Calibration")
         {
-            StopGameplay(showResults: false);
+            if (_session is not null && _session.IsRunning && screen != "Library")
+            {
+                StopGameplay(showResults: false);
+            }
         }
 
         if (screen is not ("Tuner" or "ToneStudio" or "Settings"))
@@ -803,7 +829,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StopLiveMonitor();
         }
 
-        if (screen is not ("Library" or "ToneStudio"))
+        // Keep song preview running across Library, ToneStudio, and Settings so user can tweak sound live!
+        if (screen is not ("Library" or "ToneStudio" or "Settings"))
         {
             StopSongPreview();
         }
@@ -1036,6 +1063,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             _activeBackend = backend;
             _session = new GameSession(song, sessionCfg, backend);
+            _session.SetInputMuted(IsInputMuted);
+            IsSessionActive = true;
 
             ActiveScreen = "Play";
             SongLoadedForHighway?.Invoke(song, _session.ActiveEvents);
@@ -1098,6 +1127,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         IsPaused = !IsPaused;
         _session.SetPaused(IsPaused);
+    }
+
+    [RelayCommand]
+    public void ToggleInputMute()
+    {
+        IsInputMuted = !IsInputMuted;
+        StatusMessage = IsInputMuted ? "Микрофон / вход гитары отключён." : "Микрофон / вход гитары включён.";
     }
 
     [RelayCommand]
@@ -1167,6 +1203,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _activeBackend?.Dispose();
         _activeBackend = null;
+        IsSessionActive = false;
+        IsPaused = false;
         SessionStopped?.Invoke();
         return showResults ? result : null;
     }

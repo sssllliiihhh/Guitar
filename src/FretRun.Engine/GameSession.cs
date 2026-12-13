@@ -61,6 +61,7 @@ public sealed class GameSession : IDisposable
     private Thread? _dspThread;
     private GCLatencyMode _previousGcMode;
     private volatile bool _isRunning;
+    private volatile bool _inputMuted;
     private volatile float _inputPeakLevel;
     private double _currentSpeed;
     private int _repeaterLoopsCompleted;
@@ -142,6 +143,7 @@ public sealed class GameSession : IDisposable
     public IReadOnlyList<ChartEvent> ActiveEvents => _activeEvents;
     public ChannelReader<JudgeEvent> Events => _eventChannel.Reader;
     public bool IsRunning => _isRunning;
+    public bool InputMuted => _inputMuted;
     public float InputPeakLevel => _inputPeakLevel;
     public double CurrentSpeed => Volatile.Read(ref _currentSpeed);
     public int RepeaterLoopsCompleted => Volatile.Read(ref _repeaterLoopsCompleted);
@@ -150,10 +152,24 @@ public sealed class GameSession : IDisposable
 
     public void SetTonePreset(GuitarTonePreset preset) => _amp.SetPreset(preset);
 
+    public void SetInputMuted(bool muted) => _inputMuted = muted;
+
     public void SetGuitarMonitoring(bool enabled, float volume)
     {
         _amp.MonitoringEnabled = enabled;
         _amp.MonitorVolume = Math.Clamp(volume, 0f, 1.5f);
+    }
+
+    public void SetBackingAudio(bool enabled, float volume)
+    {
+        _backing.Enabled = enabled;
+        _backing.Volume = Math.Clamp(volume, 0f, 1.5f);
+    }
+
+    public void SetMetronomeAudio(bool enabled, float volume)
+    {
+        _metronome.Enabled = enabled;
+        _metronome.Volume = Math.Clamp(volume, 0f, 1.5f);
     }
 
     public event Action<SessionResult>? SessionFinished;
@@ -509,19 +525,27 @@ public sealed class GameSession : IDisposable
     {
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
-            session._inputRing.Write(input);
-
-            float peak = 0f;
-            for (int i = 0; i < input.Length; i++)
+            bool muted = session._inputMuted;
+            if (!muted)
             {
-                float a = MathF.Abs(input[i]);
-                if (a > peak)
-                {
-                    peak = a;
-                }
-            }
+                session._inputRing.Write(input);
 
-            session._inputPeakLevel = peak;
+                float peak = 0f;
+                for (int i = 0; i < input.Length; i++)
+                {
+                    float a = MathF.Abs(input[i]);
+                    if (a > peak)
+                    {
+                        peak = a;
+                    }
+                }
+
+                session._inputPeakLevel = peak;
+            }
+            else
+            {
+                session._inputPeakLevel = 0f;
+            }
 
             double songSec = session._clock.Seconds;
             bool paused = session._clock.IsPaused || session._clock.IsWaiting;
@@ -537,7 +561,10 @@ public sealed class GameSession : IDisposable
 
             // Real-time guitar amp + pedals + cabinet IR + FX output to speakers (RT-safe, zero allocations).
             // Notice: _inputRing above already received the clean raw DI signal so distortion/reverb never hurts recognition!
-            session._amp.ProcessAndMixStereo(input, output);
+            if (!muted)
+            {
+                session._amp.ProcessAndMixStereo(input, output);
+            }
 
             session._clock.AdvanceSamples(input.Length);
         }

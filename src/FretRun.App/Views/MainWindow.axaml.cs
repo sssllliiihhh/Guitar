@@ -17,8 +17,8 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         AddHandler(DragDrop.DropEvent, OnFileDrop);
+        AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
-        KeyDown += OnWindowKeyDown;
     }
 
     public HighwayControl Highway => GuitarHighway;
@@ -69,14 +69,39 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (e.Key == Key.Escape && vm.IsPlayVisible)
+        // Do not hijack Space/M when the user is typing inside a TextBox (e.g., search field or SoundFont path).
+        bool typingInTextBox = FocusManager?.GetFocusedElement() is TextBox;
+        if (typingInTextBox)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Space)
+        {
+            if (vm.IsCalibrationVisible)
+            {
+                vm.RecordVideoCalibrationTap();
+                e.Handled = true;
+            }
+            else if (vm.IsSessionActive)
+            {
+                vm.TogglePause();
+                e.Handled = true;
+            }
+            else if (vm.IsLibraryVisible || vm.IsToneStudioVisible || vm.IsSettingsVisible)
+            {
+                vm.ToggleSongPreview();
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == Key.Escape && vm.IsPlayVisible)
         {
             vm.TogglePause();
             e.Handled = true;
         }
-        else if (e.Key == Key.Space && vm.IsCalibrationVisible)
+        else if (e.Key == Key.M && vm.IsSessionActive)
         {
-            vm.RecordVideoCalibrationTap();
+            vm.ToggleInputMute();
             e.Handled = true;
         }
     }

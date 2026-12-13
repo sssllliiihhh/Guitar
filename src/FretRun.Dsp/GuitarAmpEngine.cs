@@ -109,6 +109,7 @@ internal struct BiquadFilter
 public sealed class GuitarAmpEngine
 {
     private const int MaxIrTaps = 128;
+    private const int IrMask = MaxIrTaps - 1;
     private const int MaxDelaySamples = 96000; // 1.0 sec @ 96 kHz
     private const int MaxModSamples = 4096;
 
@@ -488,22 +489,18 @@ public sealed class GuitarAmpEngine
     private float ProcessCabinet(float x)
     {
         // 1. Short FIR Impulse Response convolution (captures mic placement & cab early reflections)
-        _irRing[_irWritePos] = x;
+        int writePos = _irWritePos & IrMask;
+        _irRing[writePos] = x;
         float acc = 0f;
-        int idx = _irWritePos;
-        for (int k = 0; k < _irLength; k++)
+        int idx = writePos;
+        int len = Math.Min(_irLength, MaxIrTaps);
+        for (int k = 0; k < len; k++)
         {
             acc += _irRing[idx] * _irCoeffs[k];
-            if (--idx < 0)
-            {
-                idx = MaxIrTaps - 1;
-            }
+            idx = (idx - 1) & IrMask;
         }
 
-        if (++_irWritePos >= MaxIrTaps)
-        {
-            _irWritePos = 0;
-        }
+        _irWritePos = (writePos + 1) & IrMask;
 
         // 2. Speaker cone resonance, box notch, and steep 24 dB/oct fizz rolloff
         float y = _cabHpf.Process(acc);

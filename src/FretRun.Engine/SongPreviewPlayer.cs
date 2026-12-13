@@ -19,6 +19,7 @@ namespace FretRun.Engine;
 public sealed class SongPreviewPlayer : IDisposable
 {
     private readonly int _sampleRate;
+    private readonly bool _enableSpeakerOutput;
     private readonly GuitarAmpEngine _amp;
     private readonly BackingPlayer _backing;
 
@@ -32,9 +33,10 @@ public sealed class SongPreviewPlayer : IDisposable
 
     private WasapiOut? _speakerOut;
 
-    public SongPreviewPlayer(int sampleRate = 48000)
+    public SongPreviewPlayer(int sampleRate = 48000, bool enableSpeakerOutput = true)
     {
         _sampleRate = sampleRate > 0 ? sampleRate : 48000;
+        _enableSpeakerOutput = enableSpeakerOutput;
         _amp = new GuitarAmpEngine(_sampleRate)
         {
             MonitoringEnabled = true,
@@ -105,7 +107,7 @@ public sealed class SongPreviewPlayer : IDisposable
         _isPaused = false;
         _isPlaying = true;
 
-        if (OperatingSystem.IsWindows())
+        if (_enableSpeakerOutput && OperatingSystem.IsWindows())
         {
             TryStartSpeakerOut();
         }

@@ -165,7 +165,7 @@ public sealed class EngineE2ETests
     public void SongPreviewPlayer_RendersLiveAmpAudio_SupportsSeekAndLivePresetSwitch()
     {
         var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.PowerChordsRiff, generateBackingMidi: false);
-        using var player = new SongPreviewPlayer(SampleRate);
+        using var player = new SongPreviewPlayer(SampleRate, enableSpeakerOutput: false);
         player.LoadSong(song, TonePresetLibrary.ModernMetal, enableBacking: false);
 
         Assert.True(player.DurationSec > 2.0);
