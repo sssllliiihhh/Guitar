@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "DspBench (Interactive)": {
+      "commandName": "Project"
+    },
+    "DspBench (CI Quality Gate)": {
+      "commandName": "Project",
+      "commandLineArgs": "--ci"
+    }
+  }
+}

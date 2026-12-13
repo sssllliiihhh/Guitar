@@ -12,6 +12,10 @@
         MinWidth="1024" MinHeight="640"
         DragDrop.AllowDrop="True">
 
+  <Design.DataContext>
+    <vm:MainWindowViewModel />
+  </Design.DataContext>
+
   <Grid ColumnDefinitions="220,*">
     <!-- Left Navigation Sidebar -->
     <Border Grid.Column="0" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="0,0,1,0" Padding="14">

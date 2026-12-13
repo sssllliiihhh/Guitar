@@ -34,6 +34,16 @@ FretRun **не содержит** скраперов и загрузчиков �
 
 ## Сборка и запуск (Windows)
 
+### В Visual Studio
+
+1. Откройте файл решения **`FretRun.sln`** в Visual Studio (2022 / 2026).
+2. Стартовый проект **`FretRun.App`** уже выбран первым — просто нажмите **F5** (или Ctrl+F5).
+3. Для консольных утилит `FretRun.Probe` и `FretRun.DspBench` настроены готовые профили запуска (`launchSettings.json`: выбор устройств, тюнер WASAPI/ASIO, замер задержки, бенчмарк CI).
+4. Все 27 автотестов доступны в **Test Explorer** (`Test → Run All Tests`).
+5. Для визуального предпросмотра `.axaml` (как WPF Designer) установите расширение **Avalonia for Visual Studio** через `Extensions → Manage Extensions`.
+
+### Из командной строки
+
 Требуется [.NET 10 SDK](https://dotnet.microsoft.com/download) (или новее, например .NET 11 SDK с рантаймом .NET 10).
 
 ```powershell

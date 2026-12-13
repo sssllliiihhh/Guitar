@@ -38,8 +38,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly List<double> _videoOffsetsMs = [];
     private DispatcherTimer? _flashTimer;
 
-    public MainWindowViewModel(string? customDataDir = null, string? customChartsDir = null)
+    public MainWindowViewModel() : this(null, null)
     {
+    }
+
+    public MainWindowViewModel(string? customDataDir, string? customChartsDir = null)
+    {
+        if (Avalonia.Controls.Design.IsDesignMode)
+        {
+            _settingsService = new SettingsService(Path.GetTempPath());
+            _settings = new AppSettings();
+            _library = new LibraryRepository(Path.Combine(Path.GetTempPath(), "fretrun_design_preview.db"));
+            Songs.Add(new LibrarySongEntry("1", "Ode to Joy", "Ludwig van Beethoven", "", "alphaTex", "E Standard", 32, 4800, 96.5, 5));
+            Songs.Add(new LibrarySongEntry("2", "Campfire Chords (Em - C - G - D)", "FretRun Exercises", "", "alphaTex", "E Standard", 28, 3200, 91.0, 4));
+            SelectedSong = Songs[0];
+            UpdateTuningStrings();
+            return;
+        }
+
         _settingsService = new SettingsService(customDataDir);
         _settings = _settingsService.Load();
 

@@ -1,0 +1,17 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{axaml,xml,csproj,props,targets,json,yml,yaml}]
+indent_size = 2
+
+[*.cs]
+file_header_template = SPDX-License-Identifier: GPL-3.0-or-later
+csharp_style_namespace_declarations = file_scoped:suggestion
+csharp_prefer_braces = true:suggestion
+dotnet_sort_system_directives_first = true

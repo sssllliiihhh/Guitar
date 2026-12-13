@@ -1,0 +1,28 @@
+{
+  "profiles": {
+    "Probe: devices": {
+      "commandName": "Project",
+      "commandLineArgs": "devices"
+    },
+    "Probe: tune (WASAPI ch 0)": {
+      "commandName": "Project",
+      "commandLineArgs": "tune --backend wasapi --channel 0 --seconds 30"
+    },
+    "Probe: tune (ASIO ch 0)": {
+      "commandName": "Project",
+      "commandLineArgs": "tune --backend asio --channel 0 --seconds 30"
+    },
+    "Probe: onsets (WASAPI ch 0)": {
+      "commandName": "Project",
+      "commandLineArgs": "onsets --backend wasapi --channel 0 --seconds 20"
+    },
+    "Probe: latency (ASIO loopback)": {
+      "commandName": "Project",
+      "commandLineArgs": "latency --backend asio --channel 0"
+    },
+    "Probe: record 10s WAV": {
+      "commandName": "Project",
+      "commandLineArgs": "record --backend wasapi --channel 0 --seconds 10 --out session_di.wav"
+    }
+  }
+}
