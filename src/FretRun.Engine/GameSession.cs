@@ -29,7 +29,10 @@ public sealed record SessionConfig(
     bool BackingEnabled = true,
     float BackingVolume = 0.65f,
     string? SoundFontPath = null,
-    RiffRepeaterConfig? RiffRepeater = null);
+    RiffRepeaterConfig? RiffRepeater = null,
+    bool GuitarMonitoringEnabled = true,
+    float GuitarMonitorVolume = 0.85f,
+    GuitarTonePreset? TonePreset = null);
 
 /// <summary>
 /// Orchestrates live or virtual gameplay:
@@ -45,6 +48,7 @@ public sealed class GameSession : IDisposable
     private readonly SongClock _clock;
     private readonly SpscRingBuffer _inputRing;
     private readonly GuitarDspPipeline _dsp;
+    private readonly GuitarAmpEngine _amp;
     private readonly BackingPlayer _backing;
     private readonly Metronome _metronome;
     private readonly DynamicDifficultyTracker _difficultyTracker;
@@ -79,6 +83,13 @@ public sealed class GameSession : IDisposable
 
         _inputRing = new SpscRingBuffer(65536);
         _dsp = new GuitarDspPipeline(sr);
+        _amp = new GuitarAmpEngine(sr)
+        {
+            MonitoringEnabled = config.GuitarMonitoringEnabled,
+            MonitorVolume = config.GuitarMonitorVolume
+        };
+        _amp.SetPreset(config.TonePreset ?? TonePresetLibrary.FindById(song.RecommendedPresetId));
+
         _backing = new BackingPlayer(sr)
         {
             Enabled = config.BackingEnabled,
@@ -135,6 +146,15 @@ public sealed class GameSession : IDisposable
     public double CurrentSpeed => Volatile.Read(ref _currentSpeed);
     public int RepeaterLoopsCompleted => Volatile.Read(ref _repeaterLoopsCompleted);
     public DynamicDifficultyTracker DifficultyTracker => _difficultyTracker;
+    public GuitarAmpEngine AmpEngine => _amp;
+
+    public void SetTonePreset(GuitarTonePreset preset) => _amp.SetPreset(preset);
+
+    public void SetGuitarMonitoring(bool enabled, float volume)
+    {
+        _amp.MonitoringEnabled = enabled;
+        _amp.MonitorVolume = Math.Clamp(volume, 0f, 1.5f);
+    }
 
     public event Action<SessionResult>? SessionFinished;
 
@@ -514,6 +534,10 @@ public sealed class GameSession : IDisposable
                 var (bpm, beats) = session.GetTempoAt(songSec);
                 session._metronome.MixStereo(output, songSec, bpm, beats, session._clock.Speed);
             }
+
+            // Real-time guitar amp + pedals + cabinet IR + FX output to speakers (RT-safe, zero allocations).
+            // Notice: _inputRing above already received the clean raw DI signal so distortion/reverb never hurts recognition!
+            session._amp.ProcessAndMixStereo(input, output);
 
             session._clock.AdvanceSamples(input.Length);
         }

@@ -1,30 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#pragma warning disable CS0618 // NAudio 3.3 WasapiOut compatibility for optional speaker monitoring
+
 using FretRun.Core;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
 
 namespace FretRun.Audio;
 
 /// <summary>
 /// Virtual audio backend that streams a pre-recorded WAV or SyntheticGuitar float buffer
 /// through IAudioProcessor. Supports both accelerated deterministic execution (for E2E tests)
-/// and real-time wall-clock pacing (for GUI Demo mode).
+/// and real-time wall-clock pacing with optional Windows speaker playback (for GUI Demo Mode).
 /// </summary>
 public sealed class FileBackend : IAudioBackend
 {
     private readonly float[] _inputSamples;
     private readonly int _sampleRate;
     private readonly bool _realTimePacing;
+    private readonly bool _enableSpeakerOutput;
     private readonly int _chunkSize;
 
     private CancellationTokenSource? _cts;
     private Thread? _thread;
+    private WasapiOut? _speakerOut;
     private volatile bool _isRunning;
 
-    public FileBackend(float[] inputSamples, int sampleRate = 48000, bool realTimePacing = false, int chunkSize = 128)
+    // Pre-allocated stereo output ring for Demo Mode speaker playback
+    private readonly float[] _outRing = new float[65536];
+    private const int OutRingMask = 65535;
+    private int _outWrite;
+    private int _outRead;
+
+    public FileBackend(
+        float[] inputSamples,
+        int sampleRate = 48000,
+        bool realTimePacing = false,
+        int chunkSize = 128,
+        bool enableSpeakerOutput = false)
     {
         _inputSamples = inputSamples ?? throw new ArgumentNullException(nameof(inputSamples));
         _sampleRate = sampleRate > 0 ? sampleRate : 48000;
         _realTimePacing = realTimePacing;
+        _enableSpeakerOutput = enableSpeakerOutput && realTimePacing;
         _chunkSize = Math.Max(32, chunkSize);
     }
 
@@ -44,28 +62,23 @@ public sealed class FileBackend : IAudioBackend
     {
         Stop();
 
+        Volatile.Write(ref _outWrite, 0);
+        Volatile.Write(ref _outRead, 0);
+
+        if (_enableSpeakerOutput && OperatingSystem.IsWindows())
+        {
+            TryStartSpeakerOutput();
+        }
+
         _cts = new CancellationTokenSource();
         _isRunning = true;
 
-        if (!_realTimePacing)
-        {
-            // Run asynchronously on a background worker unless caller invokes RunSynchronously.
-            var token = _cts.Token;
-            _thread = new Thread(() => PumpLoop(processor, token, realTime: false))
-            {
-                IsBackground = true,
-                Name = "FretRun.FileBackend"
-            };
-            _thread.Start();
-            return;
-        }
-
-        var rtToken = _cts.Token;
-        _thread = new Thread(() => PumpLoop(processor, rtToken, realTime: true))
+        var token = _cts.Token;
+        _thread = new Thread(() => PumpLoop(processor, token, realTime: _realTimePacing))
         {
             IsBackground = true,
-            Name = "FretRun.FileBackend.RT",
-            Priority = ThreadPriority.AboveNormal
+            Name = _realTimePacing ? "FretRun.FileBackend.RT" : "FretRun.FileBackend",
+            Priority = _realTimePacing ? ThreadPriority.AboveNormal : ThreadPriority.Normal
         };
         _thread.Start();
     }
@@ -84,6 +97,33 @@ public sealed class FileBackend : IAudioBackend
         finally
         {
             _isRunning = false;
+        }
+    }
+
+    private void TryStartSpeakerOutput()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var renderDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            var provider = new SpeakerSampleProvider(this, _sampleRate);
+            _speakerOut = new WasapiOut(renderDevice, AudioClientShareMode.Shared, useEventSync: true, latency: 25);
+            _speakerOut.Init(provider);
+            _speakerOut.Play();
+        }
+        catch
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                _speakerOut?.Dispose();
+            }
+
+            _speakerOut = null;
         }
     }
 
@@ -110,6 +150,11 @@ public sealed class FileBackend : IAudioBackend
                 processor.Process(inChunk, outChunk, pos);
                 pos += _chunkSize;
 
+                if (_speakerOut is not null)
+                {
+                    WriteOutRing(outChunk);
+                }
+
                 if (realTime)
                 {
                     double targetSec = pos / (double)_sampleRate;
@@ -128,6 +173,35 @@ public sealed class FileBackend : IAudioBackend
         }
     }
 
+    private void WriteOutRing(ReadOnlySpan<float> src)
+    {
+        int w = Volatile.Read(ref _outWrite);
+        int r = Volatile.Read(ref _outRead);
+        int free = (r - w - 1) & OutRingMask;
+        int count = Math.Min(src.Length, free);
+        for (int i = 0; i < count; i++)
+        {
+            _outRing[(w + i) & OutRingMask] = src[i];
+        }
+
+        Volatile.Write(ref _outWrite, (w + count) & OutRingMask);
+    }
+
+    private int ReadOutRing(Span<float> dst)
+    {
+        int w = Volatile.Read(ref _outWrite);
+        int r = Volatile.Read(ref _outRead);
+        int avail = (w - r) & OutRingMask;
+        int count = Math.Min(dst.Length, avail);
+        for (int i = 0; i < count; i++)
+        {
+            dst[i] = _outRing[(r + i) & OutRingMask];
+        }
+
+        Volatile.Write(ref _outRead, (r + count) & OutRingMask);
+        return count;
+    }
+
     public void Stop()
     {
         _cts?.Cancel();
@@ -139,8 +213,42 @@ public sealed class FileBackend : IAudioBackend
         _cts?.Dispose();
         _cts = null;
         _thread = null;
+
+        if (_speakerOut is not null && OperatingSystem.IsWindows())
+        {
+            try { _speakerOut.Stop(); } catch { }
+            _speakerOut.Dispose();
+            _speakerOut = null;
+        }
+
         _isRunning = false;
     }
 
     public void Dispose() => Stop();
+
+    private sealed class SpeakerSampleProvider : ISampleProvider
+    {
+        private readonly FileBackend _owner;
+
+        public SpeakerSampleProvider(FileBackend owner, int sampleRate)
+        {
+            _owner = owner;
+            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+        }
+
+        public WaveFormat WaveFormat { get; }
+
+        public int Read(Span<float> buffer)
+        {
+            int read = _owner.ReadOutRing(buffer);
+            if (read < buffer.Length)
+            {
+                buffer.Slice(read).Clear();
+            }
+
+            return buffer.Length;
+        }
+
+        public int Read(float[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+    }
 }

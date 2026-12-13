@@ -299,7 +299,9 @@ public static class TabImporter
             midiBytes = TryGenerateBackingMidi(score);
         }
 
-        return new Song
+        int? midiProgram = track.PlaybackInfo is not null ? (int)track.PlaybackInfo.Program : null;
+
+        var provisionalSong = new Song
         {
             Title = string.IsNullOrWhiteSpace(score.Title)
                 ? (sourcePath is not null ? Path.GetFileNameWithoutExtension(sourcePath) : "Untitled")
@@ -314,7 +316,28 @@ public static class TabImporter
             DifficultyLevels = DifficultyGenerator.MaxLevel,
             SourceFormat = sourceFormat,
             SourcePath = sourcePath,
-            BackingMidiBytes = midiBytes
+            BackingMidiBytes = midiBytes,
+            MidiProgram = midiProgram
+        };
+
+        var matchedPreset = TonePresetLibrary.MatchForSong(provisionalSong, midiProgram);
+        return new Song
+        {
+            Id = provisionalSong.Id,
+            Title = provisionalSong.Title,
+            Artist = provisionalSong.Artist,
+            TrackName = provisionalSong.TrackName,
+            Tuning = provisionalSong.Tuning,
+            TempoMap = provisionalSong.TempoMap,
+            Events = provisionalSong.Events,
+            Sections = provisionalSong.Sections,
+            DurationSec = provisionalSong.DurationSec,
+            DifficultyLevels = provisionalSong.DifficultyLevels,
+            SourceFormat = provisionalSong.SourceFormat,
+            SourcePath = provisionalSong.SourcePath,
+            BackingMidiBytes = provisionalSong.BackingMidiBytes,
+            MidiProgram = midiProgram,
+            RecommendedPresetId = matchedPreset.Id
         };
     }
 

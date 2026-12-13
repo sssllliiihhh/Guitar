@@ -48,16 +48,23 @@ public sealed class AppHeadlessTests
             Assert.NotEmpty(vm.Songs);
             SaveWindowScreenshot(win, Path.Combine(screenshotsDir, "library.png"));
 
-            // 2. Tuner screen
+            // 2. Tone Studio screen (select Drop D Power Riff -> Modern Metal preset)
+            vm.SelectedSong = vm.Songs.FirstOrDefault(s => s.Title.Contains("Drop D", StringComparison.OrdinalIgnoreCase)) ?? vm.Songs[0];
+            vm.Navigate("ToneStudio");
+            Assert.True(vm.IsToneStudioVisible);
+            SaveWindowScreenshot(win, Path.Combine(screenshotsDir, "tone_studio.png"));
+
+            // 3. Guided Song Tuner screen (Drop D tuning loaded automatically for Drop D Power Riff!)
             vm.Navigate("Tuner");
             Assert.True(vm.IsTunerVisible);
-            Assert.Equal(6, vm.TunerStrings.Count);
+            Assert.Equal(6, vm.GuidedStrings.Count);
+            SaveWindowScreenshot(win, Path.Combine(screenshotsDir, "guided_tuner.png"));
 
-            // 3. Calibration screen
+            // 4. Calibration screen
             vm.Navigate("Calibration");
             Assert.True(vm.IsCalibrationVisible);
 
-            // 4. Settings screen
+            // 5. Settings screen
             vm.Navigate("Settings");
             Assert.True(vm.IsSettingsVisible);
 
@@ -143,6 +150,14 @@ public sealed class AppHeadlessTests
             var top = repo.GetTopScores(id);
             Assert.Single(top);
             Assert.Equal("Guitar", top[0].Mode);
+
+            // Verify per-song custom tone preset persistence in SQLite
+            var customMetal = TonePresetLibrary.ModernMetal with { AmpGain = 0.91f, DelayEnabled = true };
+            repo.SavePresetForSong(id, customMetal, saveCustomParameters: true);
+            var loadedPreset = repo.GetPresetForSong(id, TonePresetLibrary.CleanSparkle.Id);
+            Assert.Equal(TonePresetLibrary.ModernMetal.Id, loadedPreset.Id);
+            Assert.Equal(0.91f, loadedPreset.AmpGain, 3);
+            Assert.True(loadedPreset.DelayEnabled);
         }
         finally
         {

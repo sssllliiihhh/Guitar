@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Text.Json;
 using FretRun.Core;
 using FretRun.Import;
 using Microsoft.Data.Sqlite;
@@ -73,6 +74,14 @@ public sealed class LibraryRepository
                 Stars INTEGER NOT NULL,
                 Mode TEXT NOT NULL,
                 PlayedUtc TEXT NOT NULL,
+                FOREIGN KEY(SongId) REFERENCES Songs(Id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS SongTonePresets (
+                SongId TEXT PRIMARY KEY,
+                PresetId TEXT NOT NULL,
+                CustomPresetJson TEXT NULL,
+                UpdatedUtc TEXT NOT NULL,
                 FOREIGN KEY(SongId) REFERENCES Songs(Id) ON DELETE CASCADE
             );
             """;
@@ -250,6 +259,61 @@ public sealed class LibraryRepository
         }
 
         return list;
+    }
+
+    public GuitarTonePreset GetPresetForSong(string songId, string fallbackPresetId)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT PresetId, CustomPresetJson FROM SongTonePresets WHERE SongId = $songId LIMIT 1";
+        cmd.Parameters.AddWithValue("$songId", songId);
+
+        using var reader = cmd.ExecuteReader();
+        if (reader.Read())
+        {
+            string presetId = reader.GetString(0);
+            if (!reader.IsDBNull(1))
+            {
+                string json = reader.GetString(1);
+                try
+                {
+                    var custom = JsonSerializer.Deserialize<GuitarTonePreset>(json);
+                    if (custom is not null)
+                    {
+                        return custom;
+                    }
+                }
+                catch
+                {
+                    // Fall back to factory preset ID
+                }
+            }
+
+            return TonePresetLibrary.FindById(presetId);
+        }
+
+        return TonePresetLibrary.FindById(fallbackPresetId);
+    }
+
+    public void SavePresetForSong(string songId, GuitarTonePreset preset, bool saveCustomParameters)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO SongTonePresets (SongId, PresetId, CustomPresetJson, UpdatedUtc)
+            VALUES ($songId, $presetId, $json, $utc)
+            ON CONFLICT(SongId) DO UPDATE SET
+                PresetId = excluded.PresetId,
+                CustomPresetJson = excluded.CustomPresetJson,
+                UpdatedUtc = excluded.UpdatedUtc
+            """;
+        cmd.Parameters.AddWithValue("$songId", songId);
+        cmd.Parameters.AddWithValue("$presetId", preset.Id);
+        cmd.Parameters.AddWithValue("$json", saveCustomParameters ? JsonSerializer.Serialize(preset) : DBNull.Value);
+        cmd.Parameters.AddWithValue("$utc", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
     }
 
     private bool ExistsByPath(string fullPath)

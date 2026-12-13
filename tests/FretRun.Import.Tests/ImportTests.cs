@@ -116,6 +116,7 @@ public sealed class ImportTests
             Assert.NotEmpty(song.Events);
             Assert.NotEmpty(song.Sections);
             Assert.NotNull(song.BackingMidiBytes);
+            Assert.False(string.IsNullOrWhiteSpace(song.RecommendedPresetId));
 
             // Verify DifficultyGenerator produces valid charts across all 5 levels.
             for (int lvl = 1; lvl <= 5; lvl++)
@@ -124,5 +125,19 @@ public sealed class ImportTests
                 Assert.NotEmpty(lvlEvents);
             }
         }
+    }
+
+    [Fact]
+    public void TonePresetMatching_AssignsAuthenticPresetsPerSong()
+    {
+        var dropD = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.PowerChordsRiff, generateBackingMidi: false);
+        var campfire = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.BasicChordsProgression, generateBackingMidi: false);
+        var blues = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.TechniquesShowcase, generateBackingMidi: false);
+        var clean = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: false);
+
+        Assert.Equal(TonePresetLibrary.ModernMetal.Id, dropD.RecommendedPresetId);
+        Assert.Equal(TonePresetLibrary.AcousticWarmth.Id, campfire.RecommendedPresetId);
+        Assert.Equal(TonePresetLibrary.BluesCrunch.Id, blues.RecommendedPresetId);
+        Assert.Equal(TonePresetLibrary.CleanSparkle.Id, clean.RecommendedPresetId);
     }
 }

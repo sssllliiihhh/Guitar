@@ -15,7 +15,15 @@ using FretRun.Synth;
 namespace FretRun.App.ViewModels;
 
 public sealed record MeasureHeatmapItem(int MeasureNumber, string Label, double AccuracyPercent, string ColorHex);
-public sealed record TunerStringItem(int StringNumber, string NoteName, int TargetMidi);
+
+public sealed record GuidedStringViewItem(
+    int StringIndex,
+    int DisplayStringNumber,
+    string TargetNoteName,
+    string TargetHzText,
+    StringTuneState State,
+    string BackgroundHex,
+    string StatusGlyph);
 
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
@@ -27,11 +35,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private GameSession? _session;
     private CancellationTokenSource? _sessionUiCts;
 
-    // Live tuner / audio test resources
-    private IAudioBackend? _tunerBackend;
+    // Live tuner / jam rig / audio test resources
+    private IAudioBackend? _liveMonitorBackend;
     private SpscRingBuffer? _tunerRing;
     private TunerEngine? _tunerEngine;
+    private GuitarAmpEngine? _liveAmpEngine;
+    private GuidedTunerController _guidedTuner = new(Tuning.EStandard);
     private CancellationTokenSource? _tunerCts;
+    private bool _suppressToneSync;
 
     // Video calibration state
     private DateTime _lastFlashUtc;
@@ -50,9 +61,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _settings = new AppSettings();
             _library = new LibraryRepository(Path.Combine(Path.GetTempPath(), "fretrun_design_preview.db"));
             Songs.Add(new LibrarySongEntry("1", "Ode to Joy", "Ludwig van Beethoven", "", "alphaTex", "E Standard", 32, 4800, 96.5, 5));
-            Songs.Add(new LibrarySongEntry("2", "Campfire Chords (Em - C - G - D)", "FretRun Exercises", "", "alphaTex", "E Standard", 28, 3200, 91.0, 4));
+            Songs.Add(new LibrarySongEntry("2", "Drop D Power Riff", "FretRun Exercises", "", "alphaTex", "Drop D", 24, 3900, 94.0, 4));
             SelectedSong = Songs[0];
-            UpdateTuningStrings();
+            ApplyTonePresetToControls(TonePresetLibrary.CleanSparkle);
+            ConfigureGuidedTuner(Tuning.DropD, "Drop D Power Riff");
             return;
         }
 
@@ -66,9 +78,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _library.SeedBuiltinCharts(chartsDir);
 
         LoadSettingsIntoProperties();
+        ApplyTonePresetToControls(TonePresetLibrary.CleanSparkle);
         RefreshDevices();
         RefreshLibrary();
-        UpdateTuningStrings();
+        ConfigureGuidedTuner(Tuning.EStandard, null);
     }
 
     // --- Navigation ---
@@ -76,6 +89,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool IsLibraryVisible => ActiveScreen == "Library";
     public bool IsPlayVisible => ActiveScreen == "Play";
     public bool IsResultsVisible => ActiveScreen == "Results";
+    public bool IsToneStudioVisible => ActiveScreen == "ToneStudio";
     public bool IsTunerVisible => ActiveScreen == "Tuner";
     public bool IsCalibrationVisible => ActiveScreen == "Calibration";
     public bool IsSettingsVisible => ActiveScreen == "Settings";
@@ -85,12 +99,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsLibraryVisible));
         OnPropertyChanged(nameof(IsPlayVisible));
         OnPropertyChanged(nameof(IsResultsVisible));
+        OnPropertyChanged(nameof(IsToneStudioVisible));
         OnPropertyChanged(nameof(IsTunerVisible));
         OnPropertyChanged(nameof(IsCalibrationVisible));
         OnPropertyChanged(nameof(IsSettingsVisible));
     }
 
-    [ObservableProperty] private string _statusMessage = "Готов к игре. Выберите песню или запустите демо-режим.";
+    [ObservableProperty] private string _statusMessage = "Готов к игре. Выберите песню или настройте звук гитары.";
 
     // --- Library ---
     public ObservableCollection<LibrarySongEntry> Songs { get; } = [];
@@ -102,12 +117,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _selectedDifficultyLevel = 5;
     [ObservableProperty] private bool _useDynamicDifficulty;
     [ObservableProperty] private bool _useWaitMode;
+    [ObservableProperty] private bool _autoTuneBeforeSong = true;
+    [ObservableProperty] private string _selectedSongPresetSummary = TonePresetLibrary.CleanSparkle.Name;
+    [ObservableProperty] private string _selectedSongTuningSummary = "E Standard (E2 A2 D3 G3 B3 E4)";
+
+    private Song? _selectedSongPreview;
 
     partial void OnSearchQueryChanged(string value) => RefreshLibrary();
 
     partial void OnSelectedSongChanged(LibrarySongEntry? value)
     {
         SelectedSongTracks.Clear();
+        _selectedSongPreview = null;
+
         if (value is null || !File.Exists(value.SourcePath))
         {
             return;
@@ -123,10 +145,256 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             SelectedTrack = SelectedSongTracks.FirstOrDefault(t => !t.IsPercussion && t.IsStringed)
                 ?? SelectedSongTracks.FirstOrDefault();
+
+            var song = TabImporter.LoadFromFile(value.SourcePath, SelectedTrack?.Index, generateBackingMidi: false);
+            _selectedSongPreview = song;
+
+            var preset = _library.GetPresetForSong(value.Id, song.RecommendedPresetId);
+            ApplyTonePresetToControls(preset);
+            SelectedSongPresetSummary = preset.Name;
+
+            string notesStr = string.Join(" ", song.Tuning.OpenStringMidi.Select(m => MusicTheory.MidiToNoteName(m + song.Tuning.Capo)));
+            SelectedSongTuningSummary = song.Tuning.Capo > 0
+                ? $"{song.Tuning.Name} + Капо {song.Tuning.Capo} ({notesStr})"
+                : $"{song.Tuning.Name} ({notesStr})";
+
+            ConfigureGuidedTuner(song.Tuning, song.Title);
         }
         catch
         {
-            // Keep track list empty if file disappeared.
+            // Keep UI responsive if a user file was moved or deleted.
+        }
+    }
+
+    // --- Tone Studio (Guitar Amp, Pedals, Cabinet IR, FX) ---
+    public IReadOnlyList<GuitarTonePreset> FactoryPresets => TonePresetLibrary.All;
+    public IReadOnlyList<PedalType> AvailablePedals { get; } = Enum.GetValues<PedalType>();
+    public IReadOnlyList<AmpModel> AvailableAmps { get; } = Enum.GetValues<AmpModel>();
+    public IReadOnlyList<CabinetModel> AvailableCabinets { get; } = Enum.GetValues<CabinetModel>();
+    public IReadOnlyList<ModulationType> AvailableModulations { get; } = Enum.GetValues<ModulationType>();
+
+    [ObservableProperty] private GuitarTonePreset _selectedFactoryPreset = TonePresetLibrary.CleanSparkle;
+    [ObservableProperty] private bool _guitarMonitoringEnabled = true;
+    [ObservableProperty] private float _guitarMonitorVolume = 0.85f;
+    [ObservableProperty] private bool _isLiveJamRunning;
+    [ObservableProperty] private string _toneStudioSongHeader = "Пресет гитары";
+
+    [ObservableProperty] private bool _gateEnabled = true;
+    [ObservableProperty] private float _gateThresholdDb = -52f;
+    [ObservableProperty] private bool _compEnabled;
+    [ObservableProperty] private float _compAmount = 0.35f;
+
+    [ObservableProperty] private PedalType _selectedPedal = PedalType.None;
+    [ObservableProperty] private float _pedalDrive = 0.45f;
+    [ObservableProperty] private float _pedalTone = 0.55f;
+    [ObservableProperty] private float _pedalLevel = 0.75f;
+
+    [ObservableProperty] private AmpModel _selectedAmp = AmpModel.CleanTwin;
+    [ObservableProperty] private float _ampGain = 0.25f;
+    [ObservableProperty] private float _ampBass = 0.50f;
+    [ObservableProperty] private float _ampMid = 0.50f;
+    [ObservableProperty] private float _ampTreble = 0.55f;
+    [ObservableProperty] private float _ampPresence = 0.50f;
+
+    [ObservableProperty] private CabinetModel _selectedCabinet = CabinetModel.Cab1x12Combo;
+    [ObservableProperty] private string _customIrPath = string.Empty;
+
+    [ObservableProperty] private ModulationType _selectedModulation = ModulationType.None;
+    [ObservableProperty] private float _modRateHz = 1.1f;
+    [ObservableProperty] private float _modDepth = 0.35f;
+    [ObservableProperty] private float _modMix = 0.25f;
+
+    [ObservableProperty] private bool _delayEnabled;
+    [ObservableProperty] private float _delayTimeMs = 320f;
+    [ObservableProperty] private float _delayFeedback = 0.28f;
+    [ObservableProperty] private float _delayMix = 0.18f;
+
+    [ObservableProperty] private bool _reverbEnabled = true;
+    [ObservableProperty] private float _reverbRoomSize = 0.45f;
+    [ObservableProperty] private float _reverbMix = 0.20f;
+    [ObservableProperty] private float _toneOutputGain = 0.85f;
+
+    partial void OnSelectedFactoryPresetChanged(GuitarTonePreset value)
+    {
+        if (!_suppressToneSync && value is not null)
+        {
+            ApplyTonePresetToControls(value);
+            PushToneToLiveEngines();
+        }
+    }
+
+    partial void OnGuitarMonitoringEnabledChanged(bool value) => PushMonitoringToLiveEngines();
+    partial void OnGuitarMonitorVolumeChanged(float value) => PushMonitoringToLiveEngines();
+    partial void OnGateEnabledChanged(bool value) => PushToneToLiveEngines();
+    partial void OnGateThresholdDbChanged(float value) => PushToneToLiveEngines();
+    partial void OnCompEnabledChanged(bool value) => PushToneToLiveEngines();
+    partial void OnCompAmountChanged(float value) => PushToneToLiveEngines();
+    partial void OnSelectedPedalChanged(PedalType value) => PushToneToLiveEngines();
+    partial void OnPedalDriveChanged(float value) => PushToneToLiveEngines();
+    partial void OnPedalToneChanged(float value) => PushToneToLiveEngines();
+    partial void OnPedalLevelChanged(float value) => PushToneToLiveEngines();
+    partial void OnSelectedAmpChanged(AmpModel value) => PushToneToLiveEngines();
+    partial void OnAmpGainChanged(float value) => PushToneToLiveEngines();
+    partial void OnAmpBassChanged(float value) => PushToneToLiveEngines();
+    partial void OnAmpMidChanged(float value) => PushToneToLiveEngines();
+    partial void OnAmpTrebleChanged(float value) => PushToneToLiveEngines();
+    partial void OnAmpPresenceChanged(float value) => PushToneToLiveEngines();
+    partial void OnSelectedCabinetChanged(CabinetModel value) => PushToneToLiveEngines();
+    partial void OnSelectedModulationChanged(ModulationType value) => PushToneToLiveEngines();
+    partial void OnModRateHzChanged(float value) => PushToneToLiveEngines();
+    partial void OnModDepthChanged(float value) => PushToneToLiveEngines();
+    partial void OnModMixChanged(float value) => PushToneToLiveEngines();
+    partial void OnDelayEnabledChanged(bool value) => PushToneToLiveEngines();
+    partial void OnDelayTimeMsChanged(float value) => PushToneToLiveEngines();
+    partial void OnDelayFeedbackChanged(float value) => PushToneToLiveEngines();
+    partial void OnDelayMixChanged(float value) => PushToneToLiveEngines();
+    partial void OnReverbEnabledChanged(bool value) => PushToneToLiveEngines();
+    partial void OnReverbRoomSizeChanged(float value) => PushToneToLiveEngines();
+    partial void OnReverbMixChanged(float value) => PushToneToLiveEngines();
+    partial void OnToneOutputGainChanged(float value) => PushToneToLiveEngines();
+
+    public GuitarTonePreset BuildCurrentTonePreset() => new(
+        Id: SelectedFactoryPreset?.Id ?? "custom",
+        Name: SelectedFactoryPreset?.Name ?? "Custom Tone",
+        Category: SelectedFactoryPreset?.Category ?? "Custom",
+        Description: SelectedFactoryPreset?.Description ?? "Пользовательский пресет",
+        GateEnabled: GateEnabled,
+        GateThresholdDb: GateThresholdDb,
+        CompEnabled: CompEnabled,
+        CompAmount: CompAmount,
+        Pedal: SelectedPedal,
+        PedalDrive: PedalDrive,
+        PedalTone: PedalTone,
+        PedalLevel: PedalLevel,
+        Amp: SelectedAmp,
+        AmpGain: AmpGain,
+        Bass: AmpBass,
+        Mid: AmpMid,
+        Treble: AmpTreble,
+        Presence: AmpPresence,
+        Cabinet: SelectedCabinet,
+        CustomIrPath: string.IsNullOrWhiteSpace(CustomIrPath) ? null : CustomIrPath,
+        Modulation: SelectedModulation,
+        ModRateHz: ModRateHz,
+        ModDepth: ModDepth,
+        ModMix: ModMix,
+        DelayEnabled: DelayEnabled,
+        DelayTimeMs: DelayTimeMs,
+        DelayFeedback: DelayFeedback,
+        DelayMix: DelayMix,
+        ReverbEnabled: ReverbEnabled,
+        ReverbRoomSize: ReverbRoomSize,
+        ReverbMix: ReverbMix,
+        OutputGain: ToneOutputGain);
+
+    private void ApplyTonePresetToControls(GuitarTonePreset p)
+    {
+        _suppressToneSync = true;
+        try
+        {
+            SelectedFactoryPreset = TonePresetLibrary.FindById(p.Id);
+            GateEnabled = p.GateEnabled;
+            GateThresholdDb = p.GateThresholdDb;
+            CompEnabled = p.CompEnabled;
+            CompAmount = p.CompAmount;
+            SelectedPedal = p.Pedal;
+            PedalDrive = p.PedalDrive;
+            PedalTone = p.PedalTone;
+            PedalLevel = p.PedalLevel;
+            SelectedAmp = p.Amp;
+            AmpGain = p.AmpGain;
+            AmpBass = p.Bass;
+            AmpMid = p.Mid;
+            AmpTreble = p.Treble;
+            AmpPresence = p.Presence;
+            SelectedCabinet = p.Cabinet;
+            CustomIrPath = p.CustomIrPath ?? string.Empty;
+            SelectedModulation = p.Modulation;
+            ModRateHz = p.ModRateHz;
+            ModDepth = p.ModDepth;
+            ModMix = p.ModMix;
+            DelayEnabled = p.DelayEnabled;
+            DelayTimeMs = p.DelayTimeMs;
+            DelayFeedback = p.DelayFeedback;
+            DelayMix = p.DelayMix;
+            ReverbEnabled = p.ReverbEnabled;
+            ReverbRoomSize = p.ReverbRoomSize;
+            ReverbMix = p.ReverbMix;
+            ToneOutputGain = p.OutputGain;
+            SelectedSongPresetSummary = p.Name;
+            ToneStudioSongHeader = SelectedSong is not null
+                ? $"Пресет для песни: «{SelectedSong.Title}»"
+                : "Тон-студия (гитарный стек)";
+        }
+        finally
+        {
+            _suppressToneSync = false;
+        }
+    }
+
+    private void PushToneToLiveEngines()
+    {
+        if (_suppressToneSync)
+        {
+            return;
+        }
+
+        var preset = BuildCurrentTonePreset();
+        SelectedSongPresetSummary = preset.Name;
+        _session?.SetTonePreset(preset);
+        _liveAmpEngine?.SetPreset(preset);
+    }
+
+    private void PushMonitoringToLiveEngines()
+    {
+        _session?.SetGuitarMonitoring(GuitarMonitoringEnabled, GuitarMonitorVolume);
+        if (_liveAmpEngine is not null)
+        {
+            _liveAmpEngine.MonitoringEnabled = GuitarMonitoringEnabled;
+            _liveAmpEngine.MonitorVolume = GuitarMonitorVolume;
+        }
+    }
+
+    [RelayCommand]
+    public void SaveToneForSelectedSong()
+    {
+        if (SelectedSong is null)
+        {
+            StatusMessage = "Сначала выберите песню в библиотеке.";
+            return;
+        }
+
+        var preset = BuildCurrentTonePreset();
+        _library.SavePresetForSong(SelectedSong.Id, preset, saveCustomParameters: true);
+        SelectedSongPresetSummary = preset.Name;
+        SaveSettingsInternal();
+        StatusMessage = $"Пресет «{preset.Name}» сохранён для песни «{SelectedSong.Title}».";
+    }
+
+    [RelayCommand]
+    public void AutoMatchToneForSelectedSong()
+    {
+        if (_selectedSongPreview is null)
+        {
+            return;
+        }
+
+        var recommended = TonePresetLibrary.FindById(_selectedSongPreview.RecommendedPresetId);
+        ApplyTonePresetToControls(recommended);
+        PushToneToLiveEngines();
+        StatusMessage = $"Подобран оригинальный пресет: {recommended.Name}";
+    }
+
+    [RelayCommand]
+    public void ToggleLiveJamMonitor()
+    {
+        if (IsLiveJamRunning)
+        {
+            StopLiveMonitor();
+        }
+        else
+        {
+            StartLiveMonitor(enableGuitarOutput: true);
         }
     }
 
@@ -154,10 +422,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public event Action<GameSession>? SessionStarted;
     public event Action? SessionStopped;
 
-    partial void OnPlaybackSpeedChanged(double value)
-    {
-        _session?.SetSpeed(value);
-    }
+    partial void OnPlaybackSpeedChanged(double value) => _session?.SetSpeed(value);
 
     // --- Results Screen ---
     [ObservableProperty] private SessionResult? _lastResult;
@@ -166,21 +431,108 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public ObservableCollection<MeasureHeatmapItem> MeasureHeatmap { get; } = [];
     public ObservableCollection<SectionStats> ResultSections { get; } = [];
 
-    // --- Tuner Screen ---
+    // --- Guided Song Tuner Screen ---
     public IReadOnlyList<Tuning> TuningPresets => Tuning.Presets;
     [ObservableProperty] private Tuning _selectedTunerPreset = Tuning.EStandard;
     [ObservableProperty] private int _tunerCapo;
+    [ObservableProperty] private string _tunerSongHeader = "Свободная настройка";
+    [ObservableProperty] private string _tunerTargetNote = "E2";
+    [ObservableProperty] private string _tunerTargetHzText = "82.4 Hz";
     [ObservableProperty] private string _tunerNote = "--";
     [ObservableProperty] private string _tunerHzText = "0.00 Hz";
     [ObservableProperty] private string _tunerCentsText = "0.0 c";
-    [ObservableProperty] private double _tunerCentsValue;
+    [ObservableProperty] private string _tunerDirectionArrow = "♪";
     [ObservableProperty] private double _tunerMeterProgress = 50.0; // 0..100 (50 = in tune)
-    [ObservableProperty] private string _tunerStatusText = "Нажмите «Включить тюнер»";
+    [ObservableProperty] private double _tunerLockProgress;          // 0..100
+    [ObservableProperty] private string _tunerStatusText = "Нажмите «Включить тюнер» и дёрните подсвеченную струну.";
     [ObservableProperty] private bool _isTunerRunning;
-    public ObservableCollection<TunerStringItem> TunerStrings { get; } = [];
+    [ObservableProperty] private bool _isReferenceTonePlaying;
+    [ObservableProperty] private bool _allStringsTuned;
+    public ObservableCollection<GuidedStringViewItem> GuidedStrings { get; } = [];
 
-    partial void OnSelectedTunerPresetChanged(Tuning value) => UpdateTuningStrings();
-    partial void OnTunerCapoChanged(int value) => UpdateTuningStrings();
+    private bool _suppressTunerPresetChange;
+
+    partial void OnSelectedTunerPresetChanged(Tuning value)
+    {
+        if (!_suppressTunerPresetChange && value is not null)
+        {
+            ConfigureGuidedTuner(value with { Capo = TunerCapo }, null);
+        }
+    }
+
+    partial void OnTunerCapoChanged(int value)
+    {
+        if (!_suppressTunerPresetChange)
+        {
+            ConfigureGuidedTuner(SelectedTunerPreset with { Capo = Math.Clamp(value, 0, 12) }, null);
+        }
+    }
+
+    public void ConfigureGuidedTuner(Tuning tuning, string? songTitle)
+    {
+        _suppressTunerPresetChange = true;
+        try
+        {
+            _guidedTuner = new GuidedTunerController(tuning);
+            TunerCapo = tuning.Capo;
+            TunerSongHeader = !string.IsNullOrWhiteSpace(songTitle)
+                ? $"Настройка под песню «{songTitle}» — строй {tuning.Name}" + (tuning.Capo > 0 ? $" (Капо {tuning.Capo})" : "")
+                : $"Строй: {tuning.Name}" + (tuning.Capo > 0 ? $" (Капо {tuning.Capo})" : "");
+
+            var snap = _guidedTuner.Update(new TunerReading(0, 0, "--", 0, 0, -120, false), 0);
+            ApplyGuidedTunerSnapshot(snap);
+        }
+        finally
+        {
+            _suppressTunerPresetChange = false;
+        }
+    }
+
+    private void ApplyGuidedTunerSnapshot(GuidedTunerSnapshot snap)
+    {
+        TunerTargetNote = snap.TargetNoteName;
+        TunerTargetHzText = $"{snap.TargetHz:F2} Гц (Струна {snap.ActiveDisplayStringNumber})";
+        TunerNote = snap.HasSignal ? snap.DetectedNoteName : "--";
+        TunerHzText = snap.HasSignal ? $"{snap.DetectedHz:F2} Гц" : "Нет сигнала";
+        TunerCentsText = snap.HasSignal ? $"{snap.CentsFromTarget:+0.0;-0.0} c" : "—";
+        TunerDirectionArrow = snap.DirectionHint;
+        TunerMeterProgress = snap.HasSignal ? Math.Clamp(50.0 + snap.CentsFromTarget * 0.5, 0.0, 100.0) : 50.0;
+        TunerLockProgress = snap.LockProgress * 100.0;
+        TunerStatusText = snap.GuidanceText;
+        AllStringsTuned = snap.AllStringsTuned;
+
+        GuidedStrings.Clear();
+        foreach (var s in snap.Strings)
+        {
+            string bg = s.State switch
+            {
+                StringTuneState.InTune => "#15803D",
+                StringTuneState.Active => "#0284C7",
+                StringTuneState.Skipped => "#475569",
+                _ => "#1E293B"
+            };
+            string glyph = s.State switch
+            {
+                StringTuneState.InTune => "✓",
+                StringTuneState.Active => "●",
+                StringTuneState.Skipped => "–",
+                _ => "○"
+            };
+            GuidedStrings.Add(new GuidedStringViewItem(
+                s.StringIndex,
+                s.DisplayStringNumber,
+                s.TargetNoteName,
+                $"{s.TargetHz:F1} Гц",
+                s.State,
+                bg,
+                glyph));
+        }
+
+        if (IsReferenceTonePlaying && _liveAmpEngine is not null)
+        {
+            _liveAmpEngine.SetReferenceTone((float)_guidedTuner.ActiveTargetHz, 0.22f);
+        }
+    }
 
     // --- Calibration Screen ---
     [ObservableProperty] private double _inputLatencyOffsetMs;
@@ -220,9 +572,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StopGameplay(showResults: false);
         }
 
-        if (ActiveScreen == "Tuner" && screen != "Tuner")
+        if (screen is not ("Tuner" or "ToneStudio" or "Settings"))
         {
-            StopTuner();
+            StopLiveMonitor();
         }
 
         if (ActiveScreen == "Calibration" && screen != "Calibration")
@@ -261,7 +613,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var entry = _library.ImportAndRegisterFile(filePath);
             RefreshLibrary();
             SelectedSong = Songs.FirstOrDefault(s => s.Id == entry.Id);
-            StatusMessage = $"Импортировано: {entry.Title} ({entry.Artist})";
+            StatusMessage = $"Импортировано: {entry.Title} (пресет: {SelectedSongPresetSummary})";
         }
         catch (Exception ex)
         {
@@ -280,7 +632,32 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    public void PlaySelectedWithGuitar() => StartSong(demoMode: false, repeater: null);
+    public void OpenSongTuner()
+    {
+        if (_selectedSongPreview is not null)
+        {
+            ConfigureGuidedTuner(_selectedSongPreview.Tuning, _selectedSongPreview.Title);
+        }
+
+        ActiveScreen = "Tuner";
+    }
+
+    [RelayCommand]
+    public void PlaySelectedWithGuitar()
+    {
+        if (AutoTuneBeforeSong && !AllStringsTuned && _selectedSongPreview is not null)
+        {
+            ConfigureGuidedTuner(_selectedSongPreview.Tuning, _selectedSongPreview.Title);
+            ActiveScreen = "Tuner";
+            StatusMessage = $"Сначала настройте гитару в строй {_selectedSongPreview.Tuning.Name} (или нажмите «Начать игру!»).";
+            return;
+        }
+
+        StartSong(demoMode: false, repeater: null);
+    }
+
+    [RelayCommand]
+    public void LaunchGuitarPlayNow() => StartSong(demoMode: false, repeater: null);
 
     [RelayCommand]
     public void PlaySelectedDemo() => StartSong(demoMode: true, repeater: null);
@@ -293,7 +670,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        StopTuner();
+        StopLiveMonitor();
         StopGameplay(showResults: false);
 
         try
@@ -301,6 +678,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             int? trackIdx = SelectedTrack?.Index;
             var song = TabImporter.LoadFromFile(SelectedSong.SourcePath, trackIdx, generateBackingMidi: true);
             CurrentSong = song;
+
+            // Load per-song preset (saved in SQLite or auto-matched to the song's instrument/tuning).
+            var tonePreset = _library.GetPresetForSong(SelectedSong.Id, song.RecommendedPresetId);
+            ApplyTonePresetToControls(tonePreset);
 
             CurrentSongSections.Clear();
             foreach (var sec in song.Sections)
@@ -313,7 +694,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 : song.Sections.FirstOrDefault();
 
             PlayingTitle = song.Title;
-            PlayingArtist = $"{song.Artist} • {song.TrackName} • {song.Tuning.Name}";
+            PlayingArtist = $"{song.Artist} • {song.Tuning.Name} • 🎛 {tonePreset.Name}";
             PlayingModeLabel = demoMode ? "ДЕМО (синтетическая гитара)" : $"LIVE ({SelectedAudioBackend})";
             RiffRepeaterEnabled = repeater?.Enabled ?? false;
             PlaybackSpeed = repeater is { Enabled: true } ? repeater.InitialSpeed : 1.0;
@@ -330,7 +711,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (demoMode)
             {
                 float[] demoBuf = DemoGuitarSynth.RenderDemoPerformance(song, SampleRate, PlaybackSpeed);
-                backend = new FileBackend(demoBuf, SampleRate, realTimePacing: true);
+                // Enable real speaker playback in Demo Mode so the user hears the amp + pedals + cab IR!
+                backend = new FileBackend(demoBuf, SampleRate, realTimePacing: true, enableSpeakerOutput: true);
             }
             else
             {
@@ -349,7 +731,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 BackingEnabled: BackingEnabled,
                 BackingVolume: BackingVolume,
                 SoundFontPath: string.IsNullOrWhiteSpace(SoundFontPath) ? null : SoundFontPath,
-                RiffRepeater: repeater);
+                RiffRepeater: repeater,
+                GuitarMonitoringEnabled: GuitarMonitoringEnabled,
+                GuitarMonitorVolume: GuitarMonitorVolume,
+                TonePreset: tonePreset);
 
             _activeBackend = backend;
             _session = new GameSession(song, sessionCfg, backend);
@@ -362,7 +747,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             _sessionUiCts = new CancellationTokenSource();
             _ = PumpSessionEventsAsync(_session, _sessionUiCts.Token, SelectedSong.Id, demoMode ? "Demo" : "Guitar");
-            StatusMessage = $"Игра: {song.Title}";
+            StatusMessage = $"Игра: {song.Title} | Тон: {tonePreset.Name}";
         }
         catch (Exception ex)
         {
@@ -536,52 +921,98 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         StartSong(wasDemo, rr);
     }
 
-    // --- Tuner Commands ---
-    private void UpdateTuningStrings()
-    {
-        TunerStrings.Clear();
-        for (int i = 0; i < SelectedTunerPreset.StringCount; i++)
-        {
-            int midi = SelectedTunerPreset.GetMidi(i, 0) + TunerCapo;
-            int num = SelectedTunerPreset.ToDisplayStringNumber(i);
-            TunerStrings.Add(new TunerStringItem(num, MusicTheory.MidiToNoteName(midi), midi));
-        }
-    }
-
+    // --- Guided Tuner & Live Jam Amp Monitor ---
     [RelayCommand]
     public void ToggleTuner()
     {
         if (IsTunerRunning)
         {
-            StopTuner();
+            StopLiveMonitor();
         }
         else
         {
-            StartTuner();
+            StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled);
         }
     }
 
-    private void StartTuner()
+    [RelayCommand]
+    public void SelectGuidedString(int stringIndex)
     {
-        StopTuner();
+        _guidedTuner.SelectString(stringIndex);
+        var snap = _guidedTuner.Update(new TunerReading(0, 0, "--", 0, 0, -120, false), 0);
+        ApplyGuidedTunerSnapshot(snap);
+    }
+
+    [RelayCommand]
+    public void SkipCurrentString()
+    {
+        _guidedTuner.SkipCurrentString();
+        var snap = _guidedTuner.Update(new TunerReading(0, 0, "--", 0, 0, -120, false), 0);
+        ApplyGuidedTunerSnapshot(snap);
+    }
+
+    [RelayCommand]
+    public void ResetGuidedTuner()
+    {
+        _guidedTuner.Reset();
+        var snap = _guidedTuner.Update(new TunerReading(0, 0, "--", 0, 0, -120, false), 0);
+        ApplyGuidedTunerSnapshot(snap);
+    }
+
+    [RelayCommand]
+    public void LoadSelectedSongTuningIntoTuner()
+    {
+        if (_selectedSongPreview is not null)
+        {
+            ConfigureGuidedTuner(_selectedSongPreview.Tuning, _selectedSongPreview.Title);
+        }
+    }
+
+    [RelayCommand]
+    public void ToggleReferenceTone()
+    {
+        if (!IsTunerRunning)
+        {
+            StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled);
+        }
+
+        IsReferenceTonePlaying = !IsReferenceTonePlaying;
+        _liveAmpEngine?.SetReferenceTone(IsReferenceTonePlaying ? (float)_guidedTuner.ActiveTargetHz : 0f, 0.22f);
+    }
+
+    private void StartLiveMonitor(bool enableGuitarOutput)
+    {
+        StopLiveMonitor();
         try
         {
             SaveSettingsInternal();
-            _tunerBackend = AudioBackendFactory.Create(SelectedAudioBackend);
+            _liveMonitorBackend = AudioBackendFactory.Create(SelectedAudioBackend);
             _tunerRing = new SpscRingBuffer(65536);
-            _tunerBackend.Start(_settings.ToAudioConfig(), new TunerCaptureProcessor(_tunerRing, lvl =>
+
+            int sr = _settings.SampleRate > 0 ? _settings.SampleRate : 48000;
+            _liveAmpEngine = new GuitarAmpEngine(sr)
+            {
+                MonitoringEnabled = enableGuitarOutput,
+                MonitorVolume = GuitarMonitorVolume
+            };
+            _liveAmpEngine.SetPreset(BuildCurrentTonePreset());
+
+            var proc = new LiveMonitorProcessor(_tunerRing, _liveAmpEngine, lvl =>
             {
                 TestInputLevel = Math.Clamp(lvl * 100.0, 0.0, 100.0);
-            }));
-            _tunerEngine = new TunerEngine(_tunerBackend.SampleRate, 4096);
+            });
+
+            _liveMonitorBackend.Start(_settings.ToAudioConfig(), proc);
+            _tunerEngine = new TunerEngine(_liveMonitorBackend.SampleRate, 4096);
             _tunerCts = new CancellationTokenSource();
             IsTunerRunning = true;
-            TunerStatusText = "Слушаю гитару...";
+            IsLiveJamRunning = enableGuitarOutput;
 
             var token = _tunerCts.Token;
             _ = Task.Run(async () =>
             {
                 float[] chunk = new float[512];
+                var lastTick = DateTime.UtcNow;
                 while (!token.IsCancellationRequested && _tunerRing is not null && _tunerEngine is not null)
                 {
                     int read = _tunerRing.Read(chunk);
@@ -589,21 +1020,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     {
                         _tunerEngine.PushSamples(chunk.AsSpan(0, read));
                         var r = _tunerEngine.Analyze();
+                        var now = DateTime.UtcNow;
+                        double dt = Math.Clamp((now - lastTick).TotalSeconds, 0.005, 0.15);
+                        lastTick = now;
+
                         Dispatcher.UIThread.Post(() =>
                         {
-                            if (r.HasSignal)
-                            {
-                                TunerNote = r.NoteName;
-                                TunerHzText = $"{r.Hz:F2} Hz";
-                                TunerCentsText = $"{r.Cents:+0.0;-0.0} c";
-                                TunerCentsValue = r.Cents;
-                                TunerMeterProgress = Math.Clamp(50.0 + r.Cents, 0.0, 100.0);
-                                TunerStatusText = MathF.Abs(r.Cents) <= 3.5f ? "В СТРОЕ ✓" : (r.Cents < 0 ? "НИЖЕ — подтяните ↑" : "ВЫШЕ — ослабьте ↓");
-                            }
-                            else
-                            {
-                                TunerStatusText = $"Нет сигнала ({r.RmsDb:F0} dB)";
-                            }
+                            var snap = _guidedTuner.Update(r, dt);
+                            ApplyGuidedTunerSnapshot(snap);
                         });
                     }
 
@@ -613,23 +1037,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            TunerStatusText = $"Ошибка устройства: {ex.Message}";
-            StopTuner();
+            TunerStatusText = $"Ошибка аудиоустройства: {ex.Message}";
+            StatusMessage = $"Ошибка аудиоустройства: {ex.Message}";
+            StopLiveMonitor();
         }
     }
 
-    public void StopTuner()
+    public void StopLiveMonitor()
     {
         IsTunerRunning = false;
+        IsLiveJamRunning = false;
         IsAudioTesting = false;
+        IsReferenceTonePlaying = false;
         _tunerCts?.Cancel();
         _tunerCts?.Dispose();
         _tunerCts = null;
-        _tunerBackend?.Stop();
-        _tunerBackend?.Dispose();
-        _tunerBackend = null;
+        _liveAmpEngine?.SetReferenceTone(0f);
+        _liveMonitorBackend?.Stop();
+        _liveMonitorBackend?.Dispose();
+        _liveMonitorBackend = null;
         _tunerRing = null;
         _tunerEngine = null;
+        _liveAmpEngine = null;
     }
 
     // --- Calibration Commands ---
@@ -701,12 +1130,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (IsAudioTesting)
         {
-            StopTuner();
+            StopLiveMonitor();
             return;
         }
 
         IsAudioTesting = true;
-        StartTuner();
+        StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled);
     }
 
     [RelayCommand]
@@ -734,6 +1163,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         BackingEnabled = _settings.BackingEnabled;
         BackingVolume = _settings.BackingVolume;
         SoundFontPath = _settings.SoundFontPath ?? string.Empty;
+        GuitarMonitoringEnabled = _settings.GuitarMonitoringEnabled;
+        GuitarMonitorVolume = _settings.GuitarMonitorVolume;
+        AutoTuneBeforeSong = _settings.AutoTuneBeforeSong;
     }
 
     private void SaveSettingsInternal()
@@ -755,6 +1187,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _settings.BackingEnabled = BackingEnabled;
         _settings.BackingVolume = BackingVolume;
         _settings.SoundFontPath = string.IsNullOrWhiteSpace(SoundFontPath) ? null : SoundFontPath;
+        _settings.GuitarMonitoringEnabled = GuitarMonitoringEnabled;
+        _settings.GuitarMonitorVolume = GuitarMonitorVolume;
+        _settings.AutoTuneBeforeSong = AutoTuneBeforeSong;
         _settingsService.Save(_settings);
     }
 
@@ -773,16 +1208,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         StopGameplay(showResults: false);
-        StopTuner();
+        StopLiveMonitor();
         StopVideoCalibration();
     }
 
-    private sealed class TunerCaptureProcessor(SpscRingBuffer ring, Action<float> onPeak) : IAudioProcessor
+    // RT-SAFE processor for live Tuner & Tone Studio monitoring (guitar -> speakers + raw DI -> tuner ring)
+    private sealed class LiveMonitorProcessor(SpscRingBuffer ring, GuitarAmpEngine amp, Action<float> onPeak) : IAudioProcessor
     {
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
             ring.Write(input);
             output.Clear();
+            amp.ProcessAndMixStereo(input, output);
+
             float peak = 0f;
             for (int i = 0; i < input.Length; i++)
             {

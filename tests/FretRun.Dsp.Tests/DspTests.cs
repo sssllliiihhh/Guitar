@@ -255,6 +255,75 @@ public sealed class DspTests
         Assert.Equal(src, dst);
     }
 
+    [Fact]
+    public void GuitarAmpEngine_AllFactoryPresets_ProduceCleanBoundedStereoOutput()
+    {
+        float[] di = SyntheticGuitar.RenderChord([40, 47, 52], 0.5, new GuitarRenderOptions(SampleRate: SampleRate, Seed: 77));
+        var amp = new GuitarAmpEngine(SampleRate) { MonitoringEnabled = true, MonitorVolume = 0.9f };
+        float[] stereo = new float[di.Length * 2];
+
+        foreach (var preset in TonePresetLibrary.All)
+        {
+            amp.Reset();
+            amp.SetPreset(preset);
+            Array.Clear(stereo);
+
+            // Process in realistic 128-sample RT audio blocks.
+            for (int pos = 0; pos + 128 <= di.Length; pos += 128)
+            {
+                amp.ProcessAndMixStereo(di.AsSpan(pos, 128), stereo.AsSpan(pos * 2, 256));
+            }
+
+            double sumSq = 0.0;
+            float maxAbs = 0f;
+            for (int i = 0; i < stereo.Length; i++)
+            {
+                float v = stereo[i];
+                Assert.False(float.IsNaN(v) || float.IsInfinity(v), $"NaN/Inf in preset {preset.Id}");
+                float a = MathF.Abs(v);
+                if (a > maxAbs) maxAbs = a;
+                sumSq += v * v;
+            }
+
+            float rms = MathF.Sqrt((float)(sumSq / stereo.Length));
+            Assert.True(rms > 0.01f, $"Preset {preset.Id} produced near-silent output (rms={rms:F5})");
+            Assert.True(maxAbs <= 0.99f, $"Preset {preset.Id} exceeded limiter ceiling (max={maxAbs:F3})");
+        }
+    }
+
+    [Fact]
+    public void GuidedTunerController_DropD_GuidesDownFromE2AndAutoAdvancesAll6Strings()
+    {
+        var tuner = new TunerEngine(SampleRate, 4096);
+        var guided = new GuidedTunerController(Tuning.DropD, inTuneToleranceCents: 5.0, holdSecondsToLock: 0.30);
+
+        // 1. Player strikes 6th string currently tuned to E2 (MIDI 40) when song needs Drop D (D2 = MIDI 38).
+        float[] e2 = SyntheticGuitar.RenderSingleNote(40, 0.4, new GuitarRenderOptions(SampleRate: SampleRate, Seed: 10));
+        tuner.PushSamples(e2.AsSpan((int)(0.28 * SampleRate), 4096));
+        var snapFlatCheck = guided.Update(tuner.Analyze(), 0.05);
+        Assert.Equal("D2", snapFlatCheck.TargetNoteName);
+        Assert.Equal("↓↓", snapFlatCheck.DirectionHint); // Must tell player to tune DOWN!
+        Assert.False(guided.AllStringsTuned);
+
+        // 2. Now tune all 6 Drop-D strings in sequence (D2, A2, D3, G3, B3, E4) and verify auto-lock & auto-advance.
+        for (int s = 0; s < Tuning.DropD.StringCount; s++)
+        {
+            int targetMidi = Tuning.DropD.GetMidi(s, 0);
+            tuner.Reset();
+            float[] noteBuf = SyntheticGuitar.RenderSingleNote(targetMidi, 0.4, new GuitarRenderOptions(SampleRate: SampleRate, Seed: 20 + s));
+            tuner.PushSamples(noteBuf.AsSpan((int)(0.28 * SampleRate), 4096));
+            var reading = tuner.Analyze();
+
+            // Hold note for 0.40s (> 0.30s lock duration) in 0.05s steps.
+            for (int step = 0; step < 8; step++)
+            {
+                guided.Update(reading, 0.05);
+            }
+        }
+
+        Assert.True(guided.AllStringsTuned);
+    }
+
     private static PitchFrame[] ExtractPitchCurve(PitchDetector detector, float[] buf, double startSec, double durationSec)
     {
         var frames = new List<PitchFrame>();

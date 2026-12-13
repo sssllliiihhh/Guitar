@@ -28,6 +28,10 @@ public sealed class AppSettings
     public float BackingVolume { get; set; } = 0.65f;
     public string? SoundFontPath { get; set; }
 
+    public bool GuitarMonitoringEnabled { get; set; } = true;
+    public float GuitarMonitorVolume { get; set; } = 0.85f;
+    public bool AutoTuneBeforeSong { get; set; } = true;
+
     public AudioConfig ToAudioConfig() => new(
         AudioBackend,
         AudioDeviceId,
