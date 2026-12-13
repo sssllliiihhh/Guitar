@@ -35,9 +35,10 @@ public sealed record Tuning(int[] OpenStringMidi, int Capo = 0, string Name = "E
     public int FromDisplayStringNumber(int displayStringNumber) => OpenStringMidi.Length - displayStringNumber;
 
     public static Tuning EStandard { get; } = new([40, 45, 50, 55, 59, 64], 0, "E Standard");
-    public static Tuning EbStandard { get; } = new([39, 44, 49, 54, 58, 63], 0, "Eb Standard");
+    public static Tuning EbStandard { get; } = new([39, 44, 49, 54, 58, 63], 0, "Eb Standard (Half-Step Down)");
     public static Tuning DStandard { get; } = new([38, 43, 48, 53, 57, 62], 0, "D Standard");
     public static Tuning DropD { get; } = new([38, 45, 50, 55, 59, 64], 0, "Drop D");
+    public static Tuning DropDb { get; } = new([37, 44, 49, 54, 58, 63], 0, "Drop Db / C#");
     public static Tuning DropC { get; } = new([36, 43, 48, 53, 57, 62], 0, "Drop C");
     public static Tuning OpenG { get; } = new([38, 43, 50, 55, 59, 62], 0, "Open G");
     public static Tuning Dadgad { get; } = new([38, 45, 50, 55, 57, 62], 0, "DADGAD");
@@ -48,6 +49,7 @@ public sealed record Tuning(int[] OpenStringMidi, int Capo = 0, string Name = "E
         EbStandard,
         DStandard,
         DropD,
+        DropDb,
         DropC,
         OpenG,
         Dadgad

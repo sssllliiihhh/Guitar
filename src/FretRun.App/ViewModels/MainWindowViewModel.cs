@@ -602,6 +602,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void ImportTabFile(string filePath)
     {
+        if (Directory.Exists(filePath))
+        {
+            ImportTabFolder(filePath);
+            return;
+        }
+
         if (!TabImporter.IsSupportedFile(filePath))
         {
             StatusMessage = $"Неподдерживаемый формат: {Path.GetExtension(filePath)}";
@@ -619,6 +625,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             StatusMessage = $"Ошибка импорта: {ex.Message}";
         }
+    }
+
+    public void ImportTabFolder(string folderPath)
+    {
+        if (!Directory.Exists(folderPath))
+        {
+            return;
+        }
+
+        int imported = 0;
+        int failed = 0;
+        foreach (string file in Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories))
+        {
+            if (!TabImporter.IsSupportedFile(file))
+            {
+                continue;
+            }
+
+            try
+            {
+                _library.ImportAndRegisterFile(file);
+                imported++;
+            }
+            catch
+            {
+                failed++;
+            }
+        }
+
+        RefreshLibrary();
+        StatusMessage = failed > 0
+            ? $"Импортировано из папки: {imported} песен (пропущено с ошибкой: {failed})."
+            : $"Импортировано из папки: {imported} песен.";
     }
 
     [RelayCommand]

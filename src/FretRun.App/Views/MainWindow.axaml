@@ -47,8 +47,9 @@
       <!-- 1. LIBRARY SCREEN -->
       <Grid IsVisible="{Binding IsLibraryVisible}" RowDefinitions="Auto,*" ColumnDefinitions="2*,340">
         <StackPanel Grid.Row="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="10" Margin="0,0,0,14">
-          <TextBox PlaceholderText="Поиск песни или исполнителя..." Text="{Binding SearchQuery}" Width="340" />
-          <Button Classes="primary" Content="+ Импорт файла (.gp / .xml / .alphatex)" Click="OnImportFileClick" />
+          <TextBox PlaceholderText="Поиск песни или исполнителя..." Text="{Binding SearchQuery}" Width="300" />
+          <Button Classes="primary" Content="+ Импорт файлов" Click="OnImportFileClick" />
+          <Button Content="📁 Импорт папки" Click="OnImportFolderClick" />
           <Button Content="🌐 Найти на Songsterr" Command="{Binding OpenSongsterrSearchCommand}" />
         </StackPanel>
 

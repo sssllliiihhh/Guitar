@@ -193,6 +193,36 @@ public static class TonePresetLibrary
         ReverbEnabled: true, ReverbRoomSize: 0.78f, ReverbMix: 0.36f,
         OutputGain: 0.84f);
 
+    public static GuitarTonePreset GrungeCleanChorus { get; } = new(
+        Id: "grunge-clean-chorus",
+        Name: "90s Grunge Clean (Lush Chorus)",
+        Category: "Grunge",
+        Description: "Чистый гранж-звук 90-х с глубоким аналоговым хорусом в духе Small Clone и тёплым комбо 2x12.",
+        GateEnabled: true, GateThresholdDb: -58f,
+        CompEnabled: true, CompAmount: 0.25f,
+        Pedal: PedalType.None,
+        Amp: AmpModel.CleanTwin, AmpGain: 0.28f, Bass: 0.54f, Mid: 0.52f, Treble: 0.62f, Presence: 0.54f,
+        Cabinet: CabinetModel.Cab2x12Open,
+        Modulation: ModulationType.Chorus, ModRateHz: 1.45f, ModDepth: 0.62f, ModMix: 0.48f,
+        DelayEnabled: false,
+        ReverbEnabled: true, ReverbRoomSize: 0.42f, ReverbMix: 0.16f,
+        OutputGain: 0.88f);
+
+    public static GuitarTonePreset GrungeDistortion { get; } = new(
+        Id: "grunge-distortion",
+        Name: "90s Grunge Distortion (DS/Rat + 4x12)",
+        Category: "Grunge",
+        Description: "Сырой пробивной гранж-перегруз 90-х: жёсткая педаль дисторшна в чистый/кранч стек и 4x12 Vintage 30.",
+        GateEnabled: true, GateThresholdDb: -48f,
+        CompEnabled: false,
+        Pedal: PedalType.RatDistortion, PedalDrive: 0.72f, PedalTone: 0.60f, PedalLevel: 0.84f,
+        Amp: AmpModel.BritishCrunch, AmpGain: 0.44f, Bass: 0.58f, Mid: 0.56f, Treble: 0.64f, Presence: 0.58f,
+        Cabinet: CabinetModel.Cab4x12Vintage30,
+        Modulation: ModulationType.Chorus, ModRateHz: 1.2f, ModDepth: 0.25f, ModMix: 0.12f,
+        DelayEnabled: false,
+        ReverbEnabled: true, ReverbRoomSize: 0.34f, ReverbMix: 0.10f,
+        OutputGain: 0.82f);
+
     public static IReadOnlyList<GuitarTonePreset> All { get; } =
     [
         CleanSparkle,
@@ -201,7 +231,9 @@ public static class TonePresetLibrary
         BritishRock,
         ModernMetal,
         ClassicFuzzLead,
-        AmbientClean
+        AmbientClean,
+        GrungeCleanChorus,
+        GrungeDistortion
     ];
 
     public static GuitarTonePreset FindById(string? id)
@@ -234,17 +266,22 @@ public static class TonePresetLibrary
         //    29 = Overdriven Guitar, 30 = Distortion Guitar, 31 = Harmonics
         //    (Note: AlphaTab defaults untyped alphaTex tracks to program 25 = Acoustic Steel,
         //    so 24/25 is checked AFTER Drop-tuning / genre heuristics unless clearly acoustic.)
+        bool isGrunge = text.Contains("nirvana") || text.Contains("grunge") || text.Contains("seattle");
+
         if (midiProgram.HasValue)
         {
             switch (midiProgram.Value)
             {
                 case 26 or 27 or 28:
+                    if (isGrunge) return GrungeCleanChorus;
                     return text.Contains("ambient") || text.Contains("ballad") || text.Contains("arpeggio")
                         ? AmbientClean
                         : CleanSparkle;
                 case 29:
+                    if (isGrunge) return GrungeDistortion;
                     return text.Contains("blues") ? BluesCrunch : BritishRock;
                 case 30 or 31:
+                    if (isGrunge) return GrungeDistortion;
                     return isDropOrLowTuning || text.Contains("metal") || text.Contains("drop") || text.Contains("heavy")
                         ? ModernMetal
                         : BritishRock;
@@ -252,6 +289,12 @@ public static class TonePresetLibrary
         }
 
         // 2. Heuristic match by title / track name / tuning / chart characteristics
+        if (isGrunge)
+        {
+            return text.Contains("unplugged") || text.Contains("acoustic")
+                ? AcousticWarmth
+                : (text.Contains("clean") || text.Contains("chorus") ? GrungeCleanChorus : GrungeDistortion);
+        }
         if (isDropOrLowTuning || text.Contains("metal") || text.Contains("drop d") || text.Contains("power riff"))
         {
             return ModernMetal;

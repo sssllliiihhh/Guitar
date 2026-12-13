@@ -110,6 +110,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void OnImportFolderClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm || StorageProvider is null)
+        {
+            return;
+        }
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Выберите папку с табулатурами (.gp / .gp5 / .gpx / .xml)",
+            AllowMultiple = false
+        });
+
+        foreach (var folder in folders)
+        {
+            if (folder.TryGetLocalPath() is { } localPath)
+            {
+                vm.ImportTabFolder(localPath);
+            }
+        }
+    }
+
     private void OnFileDrop(object? sender, DragEventArgs e)
     {
         if (ViewModel is not { } vm)
