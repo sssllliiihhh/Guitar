@@ -814,14 +814,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void Navigate(string screen)
     {
-        // Keep active music/gameplay running when visiting Tone Studio or Audio Settings!
-        // Only stop gameplay if entering Tuner (which needs exclusive mic access) or Library.
-        if (screen is "Tuner" or "Library" or "Calibration")
+        // Keep active gameplay music running when visiting Tone Studio or Audio Settings!
+        // Stop gameplay cleanly when leaving to Library, Tuner, Calibration, or Results.
+        if (screen is not ("Play" or "ToneStudio" or "Settings"))
         {
-            if (_session is not null && _session.IsRunning && screen != "Library")
-            {
-                StopGameplay(showResults: false);
-            }
+            StopGameplay(showResults: false);
         }
 
         if (screen is not ("Tuner" or "ToneStudio" or "Settings"))

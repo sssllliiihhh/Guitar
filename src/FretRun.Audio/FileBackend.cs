@@ -25,6 +25,7 @@ public sealed class FileBackend : IAudioBackend
     private Thread? _thread;
     private WasapiOut? _speakerOut;
     private volatile bool _isRunning;
+    private volatile bool _isPaused;
 
     // Pre-allocated stereo output ring for Demo Mode speaker playback
     private readonly float[] _outRing = new float[65536];
@@ -50,6 +51,33 @@ public sealed class FileBackend : IAudioBackend
     public int SampleRate => _sampleRate;
     public double ReportedLatencyMs => (_chunkSize * 1000.0) / _sampleRate;
     public bool IsRunning => _isRunning;
+
+    public bool IsPaused
+    {
+        get => _isPaused;
+        set
+        {
+            _isPaused = value;
+            if (_speakerOut is not null && OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    if (value)
+                    {
+                        _speakerOut.Pause();
+                        Volatile.Write(ref _outRead, Volatile.Read(ref _outWrite));
+                    }
+                    else if (_isRunning)
+                    {
+                        _speakerOut.Play();
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+    }
 
     public event Action? PlaybackCompleted;
 
@@ -137,8 +165,17 @@ public sealed class FileBackend : IAudioBackend
 
         try
         {
+            long pausedAccumMs = 0;
             while (!token.IsCancellationRequested && pos < _inputSamples.Length)
             {
+                if (_isPaused)
+                {
+                    long pauseStart = sw.ElapsedMilliseconds;
+                    Thread.Sleep(10);
+                    pausedAccumMs += sw.ElapsedMilliseconds - pauseStart;
+                    continue;
+                }
+
                 int avail = (int)Math.Min(_chunkSize, _inputSamples.Length - pos);
                 _inputSamples.AsSpan((int)pos, avail).CopyTo(inChunk);
                 if (avail < _chunkSize)
@@ -150,7 +187,7 @@ public sealed class FileBackend : IAudioBackend
                 processor.Process(inChunk, outChunk, pos);
                 pos += _chunkSize;
 
-                if (_speakerOut is not null)
+                if (_speakerOut is not null && !_isPaused)
                 {
                     WriteOutRing(outChunk);
                 }
@@ -158,7 +195,8 @@ public sealed class FileBackend : IAudioBackend
                 if (realTime)
                 {
                     double targetSec = pos / (double)_sampleRate;
-                    double remainingMs = (targetSec - sw.Elapsed.TotalSeconds) * 1000.0;
+                    double elapsedActiveSec = (sw.ElapsedMilliseconds - pausedAccumMs) / 1000.0;
+                    double remainingMs = (targetSec - elapsedActiveSec) * 1000.0;
                     if (remainingMs > 2.0)
                     {
                         Thread.Sleep((int)(remainingMs - 1.0));
@@ -240,6 +278,12 @@ public sealed class FileBackend : IAudioBackend
 
         public int Read(Span<float> buffer)
         {
+            if (_owner._isPaused)
+            {
+                buffer.Clear();
+                return buffer.Length;
+            }
+
             int read = _owner.ReadOutRing(buffer);
             if (read < buffer.Length)
             {

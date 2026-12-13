@@ -90,6 +90,11 @@ public sealed class SongPreviewPlayer : IDisposable
         if (_isPlaying && _isPaused)
         {
             _isPaused = false;
+            if (_speakerOut is not null && OperatingSystem.IsWindows())
+            {
+                try { _speakerOut.Play(); } catch { }
+            }
+
             return;
         }
 
@@ -115,9 +120,28 @@ public sealed class SongPreviewPlayer : IDisposable
 
     public void TogglePause()
     {
-        if (_isPlaying)
+        if (!_isPlaying)
         {
-            _isPaused = !_isPaused;
+            return;
+        }
+
+        _isPaused = !_isPaused;
+        if (_speakerOut is not null && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                if (_isPaused)
+                {
+                    _speakerOut.Pause();
+                }
+                else
+                {
+                    _speakerOut.Play();
+                }
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -231,6 +255,7 @@ public sealed class SongPreviewPlayer : IDisposable
         _outputLevel = 0f;
         StopSpeakerOut();
         _backing.Stop();
+        _amp.Reset();
         Volatile.Write(ref _samplePos, 0);
     }
 

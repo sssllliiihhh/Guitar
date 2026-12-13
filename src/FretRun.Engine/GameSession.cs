@@ -261,7 +261,14 @@ public sealed class GameSession : IDisposable
         return result;
     }
 
-    public void SetPaused(bool paused) => _clock.IsPaused = paused;
+    public void SetPaused(bool paused)
+    {
+        _clock.IsPaused = paused;
+        if (_backend is FileBackend fb)
+        {
+            fb.IsPaused = paused;
+        }
+    }
 
     public void SetSpeed(double speed)
     {
@@ -281,6 +288,7 @@ public sealed class GameSession : IDisposable
         _isRunning = false;
         _backend.Stop();
         _backing.Stop();
+        _amp.Reset();
 
         _cts?.Cancel();
         if (_dspThread is not null && _dspThread.IsAlive && _dspThread != Thread.CurrentThread)
@@ -525,7 +533,8 @@ public sealed class GameSession : IDisposable
     {
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
-            bool muted = session._inputMuted;
+            bool clockPaused = session._clock.IsPaused;
+            bool muted = session._inputMuted || clockPaused;
             if (!muted)
             {
                 session._inputRing.Write(input);
@@ -548,9 +557,15 @@ public sealed class GameSession : IDisposable
             }
 
             double songSec = session._clock.Seconds;
-            bool paused = session._clock.IsPaused || session._clock.IsWaiting;
+            bool paused = clockPaused || session._clock.IsWaiting;
 
             output.Clear();
+            if (clockPaused)
+            {
+                // Completely silent while user paused playback.
+                return;
+            }
+
             session._backing.MixStereo(output, paused);
 
             if (!paused)
