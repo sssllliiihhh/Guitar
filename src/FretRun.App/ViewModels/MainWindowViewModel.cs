@@ -671,6 +671,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    public void OpenUltimateGuitarSearch()
+    {
+        string q = !string.IsNullOrWhiteSpace(SearchQuery)
+            ? SearchQuery
+            : (SelectedSong?.Title ?? string.Empty);
+        BrowserHelper.OpenUltimateGuitarSearch(q);
+        StatusMessage = "Открыт поиск Guitar Pro табов на Ultimate Guitar.";
+    }
+
+    [RelayCommand]
+    public void OpenMuseScoreSearch()
+    {
+        string q = !string.IsNullOrWhiteSpace(SearchQuery)
+            ? SearchQuery
+            : (SelectedSong?.Title ?? string.Empty);
+        BrowserHelper.OpenMuseScoreSearch(q);
+        StatusMessage = "Открыт поиск MusicXML на MuseScore.";
+    }
+
+    [RelayCommand]
+    public void OpenMySongBook()
+    {
+        BrowserHelper.OpenMySongBook();
+        StatusMessage = "Открыт каталог официальных .gp табов mySongBook.";
+    }
+
+    [RelayCommand]
     public void OpenSongTuner()
     {
         if (_selectedSongPreview is not null)

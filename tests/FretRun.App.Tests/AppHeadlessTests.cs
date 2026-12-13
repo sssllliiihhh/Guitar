@@ -123,10 +123,12 @@ public sealed class AppHeadlessTests
     }
 
     [Fact]
-    public void BrowserHelper_BuildsCleanSongsterrSearchUrlOnly()
+    public void BrowserHelper_BuildsCleanOfficialTabSiteUrlsOnly()
     {
-        string url = BrowserHelper.BuildSongsterrSearchUrl("Smoke on the Water");
-        Assert.Equal("https://www.songsterr.com/?pattern=Smoke%20on%20the%20Water", url);
+        Assert.Equal("https://www.songsterr.com/?pattern=Nirvana", BrowserHelper.BuildSongsterrSearchUrl("Nirvana"));
+        Assert.Equal("https://www.ultimate-guitar.com/search.php?search_type=title&value=Nirvana", BrowserHelper.BuildUltimateGuitarSearchUrl("Nirvana"));
+        Assert.Equal("https://musescore.com/sheetmusic?text=Nirvana", BrowserHelper.BuildMuseScoreSearchUrl("Nirvana"));
+        Assert.Equal("https://www.guitar-pro.com/c/10-mysongbook", BrowserHelper.BuildMySongBookUrl());
     }
 
     [Fact]

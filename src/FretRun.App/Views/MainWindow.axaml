@@ -50,7 +50,16 @@
           <TextBox PlaceholderText="Поиск песни или исполнителя..." Text="{Binding SearchQuery}" Width="300" />
           <Button Classes="primary" Content="+ Импорт файлов" Click="OnImportFileClick" />
           <Button Content="📁 Импорт папки" Click="OnImportFolderClick" />
-          <Button Content="🌐 Найти на Songsterr" Command="{Binding OpenSongsterrSearchCommand}" />
+          <Button Content="🌐 Где взять табы ▾">
+            <Button.Flyout>
+              <MenuFlyout>
+                <MenuItem Header="Ultimate Guitar (файлы .gp / .gp5 / .gpx)" Command="{Binding OpenUltimateGuitarSearchCommand}" />
+                <MenuItem Header="Songsterr (поиск и экспорт Guitar Pro)" Command="{Binding OpenSongsterrSearchCommand}" />
+                <MenuItem Header="MuseScore (партитуры .musicxml)" Command="{Binding OpenMuseScoreSearchCommand}" />
+                <MenuItem Header="mySongBook (официальный каталог Guitar Pro)" Command="{Binding OpenMySongBookCommand}" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
 
         <!-- Song List -->
