@@ -122,7 +122,7 @@ public sealed class OnsetDetector
         bool triggered = false;
 
         // 3-point local peak check on _prevNovelty (latency = 1 hop = ~2.7 ms).
-        if (_totalSamplesProcessed >= _fftSize
+        if (_totalSamplesProcessed >= _hopSize * 2
             && _prevNovelty > _prevPrevNovelty
             && _prevNovelty >= novelty
             && _prevNovelty > threshold

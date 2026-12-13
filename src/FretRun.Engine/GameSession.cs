@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime;
+using System.Threading.Channels;
+using FretRun.Audio;
+using FretRun.Core;
+using FretRun.Dsp;
+using FretRun.Synth;
+
+namespace FretRun.Engine;
+
+public sealed record RiffRepeaterConfig(
+    bool Enabled = false,
+    double LoopStartSec = 0.0,
+    double LoopEndSec = 0.0,
+    double InitialSpeed = 0.75,
+    double SpeedStep = 0.05,
+    double MaxSpeed = 1.0,
+    double AccuracyToAdvancePct = 90.0);
+
+public sealed record SessionConfig(
+    AudioConfig Audio,
+    JudgeOptions Judge,
+    double Speed = 1.0,
+    int DifficultyLevel = 5,
+    bool DynamicDifficulty = false,
+    bool MetronomeEnabled = true,
+    float MetronomeVolume = 0.45f,
+    bool BackingEnabled = true,
+    float BackingVolume = 0.65f,
+    string? SoundFontPath = null,
+    RiffRepeaterConfig? RiffRepeater = null);
+
+/// <summary>
+/// Orchestrates live or virtual gameplay:
+/// - Real-time audio callback (RT-safe, zero heap allocations) feeds SpscRingBuffer, mixes backing + metronome, and advances SongClock.
+/// - Dedicated high-priority DSP/Judge thread drains the ring buffer in 128-sample hops, evaluates single notes,
+///   chords (score-informed ChordVerifier), and techniques, and publishes JudgeEvents to a lock-free Channel for UI.
+/// </summary>
+public sealed class GameSession : IDisposable
+{
+    private readonly Song _song;
+    private readonly SessionConfig _config;
+    private readonly IAudioBackend _backend;
+    private readonly SongClock _clock;
+    private readonly SpscRingBuffer _inputRing;
+    private readonly GuitarDspPipeline _dsp;
+    private readonly BackingPlayer _backing;
+    private readonly Metronome _metronome;
+    private readonly DynamicDifficultyTracker _difficultyTracker;
+    private readonly Channel<JudgeEvent> _eventChannel;
+    private readonly RtAudioProcessor _rtProcessor;
+
+    private IReadOnlyList<ChartEvent> _activeEvents;
+    private Judge _judge;
+    private CancellationTokenSource? _cts;
+    private Thread? _dspThread;
+    private GCLatencyMode _previousGcMode;
+    private volatile bool _isRunning;
+    private volatile float _inputPeakLevel;
+    private double _currentSpeed;
+    private int _repeaterLoopsCompleted;
+
+    // Track last chord verification / technique window
+    private double _referencePluckStrength = 1.0;
+
+    public GameSession(Song song, SessionConfig config, IAudioBackend backend)
+    {
+        _song = song ?? throw new ArgumentNullException(nameof(song));
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+
+        int sr = backend.SampleRate > 0 ? backend.SampleRate : config.Audio.SampleRate;
+        _clock = new SongClock(sr);
+        _currentSpeed = config.RiffRepeater is { Enabled: true } rr
+            ? Math.Clamp(rr.InitialSpeed, 0.5, 1.0)
+            : Math.Clamp(config.Speed, 0.5, 1.0);
+        _clock.Speed = _currentSpeed;
+
+        _inputRing = new SpscRingBuffer(65536);
+        _dsp = new GuitarDspPipeline(sr);
+        _backing = new BackingPlayer(sr)
+        {
+            Enabled = config.BackingEnabled,
+            Volume = config.BackingVolume
+        };
+        if (!string.IsNullOrWhiteSpace(config.SoundFontPath))
+        {
+            _backing.TryLoadSoundFont(config.SoundFontPath);
+        }
+
+        _backing.LoadMidi(song.BackingMidiBytes);
+        _backing.SetSpeed(_currentSpeed);
+
+        _metronome = new Metronome(sr)
+        {
+            Enabled = config.MetronomeEnabled,
+            Volume = config.MetronomeVolume
+        };
+
+        _difficultyTracker = new DynamicDifficultyTracker(song, config.DifficultyLevel);
+        _activeEvents = config.DynamicDifficulty
+            ? _difficultyTracker.BuildAdaptiveChart(song)
+            : DifficultyGenerator.GenerateLevel(song, config.DifficultyLevel);
+
+        if (config.RiffRepeater is { Enabled: true } initRr && initRr.LoopEndSec > initRr.LoopStartSec)
+        {
+            var loopEvents = _activeEvents
+                .Where(e => e.TimeSec >= initRr.LoopStartSec - 0.05 && e.TimeSec <= initRr.LoopEndSec + 0.05)
+                .Select((e, idx) => e with { Index = idx })
+                .ToList();
+            if (loopEvents.Count > 0)
+            {
+                _activeEvents = loopEvents;
+            }
+        }
+
+        _judge = new Judge(song, config.Judge, _activeEvents);
+        _eventChannel = Channel.CreateUnbounded<JudgeEvent>(new UnboundedChannelOptions
+        {
+            SingleReader = false,
+            SingleWriter = true
+        });
+
+        _rtProcessor = new RtAudioProcessor(this);
+    }
+
+    public Song Song => _song;
+    public SongClock Clock => _clock;
+    public Judge Judge => _judge;
+    public IReadOnlyList<ChartEvent> ActiveEvents => _activeEvents;
+    public ChannelReader<JudgeEvent> Events => _eventChannel.Reader;
+    public bool IsRunning => _isRunning;
+    public float InputPeakLevel => _inputPeakLevel;
+    public double CurrentSpeed => Volatile.Read(ref _currentSpeed);
+    public int RepeaterLoopsCompleted => Volatile.Read(ref _repeaterLoopsCompleted);
+    public DynamicDifficultyTracker DifficultyTracker => _difficultyTracker;
+
+    public event Action<SessionResult>? SessionFinished;
+
+    public void Start()
+    {
+        if (_isRunning)
+        {
+            return;
+        }
+
+        _previousGcMode = GCSettings.LatencyMode;
+        try
+        {
+            GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
+        }
+        catch
+        {
+            // Ignore on runtimes that disallow changing latency mode.
+        }
+
+        double startSec = _config.RiffRepeater is { Enabled: true } rr ? rr.LoopStartSec : 0.0;
+        _clock.Reset(startSec);
+        _backing.Seek(startSec);
+        _metronome.Reset();
+        _dsp.Reset();
+        _inputRing.Clear();
+
+        _cts = new CancellationTokenSource();
+        _isRunning = true;
+
+        var token = _cts.Token;
+        _dspThread = new Thread(() => DspLoop(token))
+        {
+            IsBackground = true,
+            Name = "FretRun.DspJudge",
+            Priority = ThreadPriority.Highest
+        };
+        _dspThread.Start();
+
+        _backend.Start(_config.Audio, _rtProcessor);
+    }
+
+    /// <summary>
+    /// Runs a FileBackend session synchronously to completion in deterministic offline mode.
+    /// Used by automated E2E tests.
+    /// </summary>
+    public SessionResult RunOfflineToCompletion(FileBackend fileBackend)
+    {
+        double startSec = _config.RiffRepeater is { Enabled: true } rr ? rr.LoopStartSec : 0.0;
+        _clock.Reset(startSec);
+        _dsp.Reset();
+        _inputRing.Clear();
+        _isRunning = true;
+
+        var hop = new float[_dsp.HopSize];
+        long dspSamplePos = 0;
+        var emitted = new List<JudgeEvent>(8);
+
+        var offlineProc = new OfflineDirectProcessor(this, () =>
+        {
+            while (_inputRing.AvailableRead >= hop.Length)
+            {
+                _inputRing.Read(hop);
+                ProcessDspHop(hop, dspSamplePos, emitted);
+                dspSamplePos += hop.Length;
+            }
+        });
+
+        fileBackend.RunSynchronously(offlineProc);
+
+        // Drain any remaining samples.
+        while (_inputRing.AvailableRead >= hop.Length)
+        {
+            _inputRing.Read(hop);
+            ProcessDspHop(hop, dspSamplePos, emitted);
+            dspSamplePos += hop.Length;
+        }
+
+        _isRunning = false;
+        var remaining = new List<JudgeEvent>();
+        var result = _judge.FinalizeSession(remaining);
+        foreach (var ev in remaining)
+        {
+            _eventChannel.Writer.TryWrite(ev);
+        }
+
+        SessionFinished?.Invoke(result);
+        return result;
+    }
+
+    public void SetPaused(bool paused) => _clock.IsPaused = paused;
+
+    public void SetSpeed(double speed)
+    {
+        double clamped = Math.Clamp(speed, 0.5, 1.0);
+        Volatile.Write(ref _currentSpeed, clamped);
+        _clock.Speed = clamped;
+        _backing.SetSpeed(clamped);
+    }
+
+    public SessionResult Stop()
+    {
+        if (!_isRunning)
+        {
+            return _judge.BuildResultSnapshot();
+        }
+
+        _isRunning = false;
+        _backend.Stop();
+        _backing.Stop();
+
+        _cts?.Cancel();
+        if (_dspThread is not null && _dspThread.IsAlive && _dspThread != Thread.CurrentThread)
+        {
+            _dspThread.Join(1000);
+        }
+
+        _cts?.Dispose();
+        _cts = null;
+        _dspThread = null;
+
+        try
+        {
+            GCSettings.LatencyMode = _previousGcMode;
+        }
+        catch
+        {
+        }
+
+        var remaining = new List<JudgeEvent>();
+        var result = _judge.FinalizeSession(remaining);
+        foreach (var ev in remaining)
+        {
+            _eventChannel.Writer.TryWrite(ev);
+        }
+
+        SessionFinished?.Invoke(result);
+        return result;
+    }
+
+    private void DspLoop(CancellationToken token)
+    {
+        float[] hop = new float[_dsp.HopSize];
+        long dspSamplePos = 0;
+        var emitted = new List<JudgeEvent>(8);
+
+        while (!token.IsCancellationRequested && _isRunning)
+        {
+            if (_inputRing.AvailableRead >= hop.Length)
+            {
+                _inputRing.Read(hop);
+                ProcessDspHop(hop, dspSamplePos, emitted);
+                dspSamplePos += hop.Length;
+            }
+            else
+            {
+                Thread.Sleep(1);
+            }
+        }
+    }
+
+    private void ProcessDspHop(float[] hop, long dspSamplePos, List<JudgeEvent> emitted)
+    {
+        // Current song time at the end of this hop (accounts for speed scaling).
+        double songTimeSec = _clock.Seconds;
+        _clock.IsWaiting = _judge.ShouldWaitAt(songTimeSec);
+
+        // Riff Repeater loop boundary check.
+        if (_config.RiffRepeater is { Enabled: true } rr && rr.LoopEndSec > rr.LoopStartSec && songTimeSec >= rr.LoopEndSec)
+        {
+            HandleRiffRepeaterLoopBoundary(rr);
+            return;
+        }
+
+        _dsp.ProcessHop(hop, dspSamplePos, out bool hasOnset, out var onset, out bool hasConfirmed, out var confirmed);
+
+        // If an onset lands near a chord event, schedule chord verification ~60 ms after onset
+        // so all strummed strings have settled.
+        if (hasOnset)
+        {
+            double onsetSongTime = MapSampleToSongSeconds(onset.SamplePos, dspSamplePos + hop.Length, songTimeSec);
+            double compSec = onsetSongTime - (_config.Judge.InputLatencyOffsetMs / 1000.0);
+            int candIdx = _judge.FindCandidateIndex(compSec, includeChords: true);
+            if (candIdx >= 0 && _activeEvents[candIdx].IsChord)
+            {
+                // Do not overwrite an already-pending verification for the same chord (e.g. second onset mid-strum).
+                if (_pendingChordIdx != candIdx)
+                {
+                    _pendingChordIdx = candIdx;
+                    _pendingChordOnsetSongSec = onsetSongTime;
+                    // Wait ~105 ms after onset and analyze a 3072-sample (64 ms) window [onset+41ms .. onset+105ms],
+                    // cleanly excluding both the previous chord's tail and the full 6-string strum transient.
+                    // Note: timing error is still judged using onsetSongTime!
+                    _pendingChordVerifyAtSample = onset.SamplePos + (int)(_dsp.SampleRate * 0.105);
+                }
+            }
+        }
+
+        // Check pending chord verification maturation.
+        if (_pendingChordIdx >= 0 && (dspSamplePos + hop.Length) >= _pendingChordVerifyAtSample)
+        {
+            var chordEv = _activeEvents[_pendingChordIdx];
+            Span<int> expectedMidi = stackalloc int[Math.Min(chordEv.Notes.Length, 12)];
+            for (int i = 0; i < expectedMidi.Length; i++)
+            {
+                expectedMidi[i] = chordEv.Notes[i].Midi;
+            }
+
+            var ver = _dsp.VerifyRecentChord(expectedMidi, windowSamples: 3072);
+            var judgeEv = _judge.EvaluateChordHit(_pendingChordOnsetSongSec, _pendingChordIdx, ver);
+            if (judgeEv.HasValue)
+            {
+                _eventChannel.Writer.TryWrite(judgeEv.Value);
+            }
+
+            _pendingChordIdx = -1;
+        }
+
+        // Confirmed monophonic note evaluation.
+        if (hasConfirmed)
+        {
+            double onsetSongTime = MapSampleToSongSeconds(confirmed.OnsetSamplePos, dspSamplePos + hop.Length, songTimeSec);
+            double compSec = onsetSongTime - (_config.Judge.InputLatencyOffsetMs / 1000.0);
+            int candIdx = _judge.FindCandidateIndex(compSec, includeChords: true);
+
+            // Skip monophonic evaluation if the nearest candidate is a chord handled by ChordVerifier.
+            if (candIdx < 0 || !_activeEvents[candIdx].IsChord)
+            {
+                string? techFeedback = null;
+                if (candIdx >= 0 && _config.Judge.EnableTechniques && _activeEvents[candIdx].Notes.Length == 1)
+                {
+                    var targetNote = _activeEvents[candIdx].Notes[0];
+                    if (targetNote.HasTechnique(Technique.HammerOn))
+                    {
+                        var tr = TechniqueAnalyzer.Evaluate(Technique.HammerOn, targetNote.Midi, [], attackStrength: confirmed.Strength, referencePluckStrength: (float)_referencePluckStrength);
+                        techFeedback = tr.Description;
+                    }
+                    else if (targetNote.HasTechnique(Technique.PullOff))
+                    {
+                        var tr = TechniqueAnalyzer.Evaluate(Technique.PullOff, targetNote.Midi, [], attackStrength: confirmed.Strength, referencePluckStrength: (float)_referencePluckStrength);
+                        techFeedback = tr.Description;
+                    }
+                    else
+                    {
+                        _referencePluckStrength = 0.85 * _referencePluckStrength + 0.15 * Math.Max(0.5, confirmed.Strength);
+                    }
+                }
+
+                var judgeEv = _judge.EvaluateMonophonicHit(onsetSongTime, confirmed.PitchHz, confirmed.PitchConfidence, techFeedback);
+                if (judgeEv.HasValue)
+                {
+                    _eventChannel.Writer.TryWrite(judgeEv.Value);
+                }
+            }
+        }
+
+        // Expire missed notes past the OK window — delay expiration slightly while a chord verification is in flight
+        // so an onset detected within the OK window is never expired before ChordVerifier finishes.
+        emitted.Clear();
+        double expireClockSec = _pendingChordIdx >= 0 ? songTimeSec - 0.14 : songTimeSec;
+        _judge.AdvanceTime(expireClockSec, emitted);
+        for (int i = 0; i < emitted.Count; i++)
+        {
+            _eventChannel.Writer.TryWrite(emitted[i]);
+        }
+
+        // Auto-stop when song ends (non-repeater mode).
+        if ((_config.RiffRepeater is null || !_config.RiffRepeater.Enabled)
+            && !_config.Judge.WaitMode
+            && songTimeSec >= _song.DurationSec + 0.5)
+        {
+            _isRunning = false;
+        }
+    }
+
+    private int _pendingChordIdx = -1;
+    private double _pendingChordOnsetSongSec;
+    private long _pendingChordVerifyAtSample;
+
+    private double MapSampleToSongSeconds(long eventSample, long currentDspSample, double currentSongSec)
+    {
+        double deltaAudioSec = (currentDspSample - eventSample) / (double)_dsp.SampleRate;
+        return Math.Max(0.0, currentSongSec - deltaAudioSec * CurrentSpeed);
+    }
+
+    private void HandleRiffRepeaterLoopBoundary(RiffRepeaterConfig rr)
+    {
+        var snap = _judge.BuildResultSnapshot();
+        Interlocked.Increment(ref _repeaterLoopsCompleted);
+
+        if (snap.AccuracyPercent >= rr.AccuracyToAdvancePct)
+        {
+            double nextSpeed = Math.Min(rr.MaxSpeed, CurrentSpeed + rr.SpeedStep);
+            SetSpeed(nextSpeed);
+        }
+
+        // Dynamic difficulty update for sections inside the loop.
+        if (_config.DynamicDifficulty)
+        {
+            foreach (var sec in snap.Sections)
+            {
+                if (sec.TotalNotes > 0)
+                {
+                    _difficultyTracker.UpdateSectionPerformance(sec.SectionName, sec.AccuracyPercent);
+                }
+            }
+
+            _activeEvents = _difficultyTracker.BuildAdaptiveChart(_song);
+        }
+
+        // Filter events inside the loop window and reset judge for the next pass.
+        var loopEvents = _activeEvents
+            .Where(e => e.TimeSec >= rr.LoopStartSec - 0.05 && e.TimeSec <= rr.LoopEndSec + 0.05)
+            .Select((e, idx) => e with { Index = idx })
+            .ToList();
+
+        _judge = new Judge(_song, _config.Judge, loopEvents.Count > 0 ? loopEvents : _activeEvents);
+        _pendingChordIdx = -1;
+        _clock.SeekToSeconds(rr.LoopStartSec);
+        _backing.Seek(rr.LoopStartSec);
+        _metronome.Reset();
+    }
+
+    private (double Bpm, int BeatsPerMeasure) GetTempoAt(double songSec)
+    {
+        var map = _song.TempoMap;
+        if (map.Count == 0)
+        {
+            return (120.0, 4);
+        }
+
+        int idx = 0;
+        for (int i = map.Count - 1; i >= 0; i--)
+        {
+            if (map[i].TimeSec <= songSec)
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        return (map[idx].Bpm, map[idx].Numerator);
+    }
+
+    public void Dispose()
+    {
+        Stop();
+    }
+
+    // RT-SAFE audio callback: zero heap allocations, zero locks, zero LINQ.
+    private sealed class RtAudioProcessor(GameSession session) : IAudioProcessor
+    {
+        public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
+        {
+            session._inputRing.Write(input);
+
+            float peak = 0f;
+            for (int i = 0; i < input.Length; i++)
+            {
+                float a = MathF.Abs(input[i]);
+                if (a > peak)
+                {
+                    peak = a;
+                }
+            }
+
+            session._inputPeakLevel = peak;
+
+            double songSec = session._clock.Seconds;
+            bool paused = session._clock.IsPaused || session._clock.IsWaiting;
+
+            output.Clear();
+            session._backing.MixStereo(output, paused);
+
+            if (!paused)
+            {
+                var (bpm, beats) = session.GetTempoAt(songSec);
+                session._metronome.MixStereo(output, songSec, bpm, beats, session._clock.Speed);
+            }
+
+            session._clock.AdvanceSamples(input.Length);
+        }
+    }
+
+    private sealed class OfflineDirectProcessor(GameSession session, Action drainDsp) : IAudioProcessor
+    {
+        public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
+        {
+            session._inputRing.Write(input);
+            session._clock.AdvanceSamples(input.Length);
+            output.Clear();
+            drainDsp();
+        }
+    }
+}

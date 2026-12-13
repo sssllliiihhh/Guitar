@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using FretRun.App.Controls;
+using FretRun.App.ViewModels;
+using FretRun.Core;
+using FretRun.Engine;
+
+namespace FretRun.App.Views;
+
+public sealed partial class MainWindow : Window
+{
+    public MainWindow()
+    {
+        InitializeComponent();
+        AddHandler(DragDrop.DropEvent, OnFileDrop);
+        DataContextChanged += OnDataContextChanged;
+        KeyDown += OnWindowKeyDown;
+    }
+
+    public HighwayControl Highway => GuitarHighway;
+
+    private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
+
+    private void OnDataContextChanged(object? sender, EventArgs e)
+    {
+        if (ViewModel is not { } vm)
+        {
+            return;
+        }
+
+        vm.SongLoadedForHighway += OnSongLoadedForHighway;
+        vm.JudgeEventReceived += OnJudgeEventReceived;
+        vm.SessionStarted += OnSessionStarted;
+        vm.SessionStopped += OnSessionStopped;
+    }
+
+    private void OnSongLoadedForHighway(Song song, IReadOnlyList<ChartEvent> events)
+    {
+        GuitarHighway.LoadSong(song, events);
+    }
+
+    private void OnJudgeEventReceived(JudgeEvent ev)
+    {
+        GuitarHighway.NotifyJudgeEvent(ev);
+    }
+
+    private void OnSessionStarted(GameSession session)
+    {
+        double videoOffsetSec = (ViewModel?.VideoLatencyOffsetMs ?? 0.0) / 1000.0;
+        GuitarHighway.BindLiveProviders(
+            () => session.Clock.GetInterpolatedSeconds() - videoOffsetSec,
+            () => session.InputPeakLevel,
+            () => session.Clock.IsWaiting);
+    }
+
+    private void OnSessionStopped()
+    {
+        GuitarHighway.StopAnimationLoop();
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (ViewModel is not { } vm)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Escape && vm.IsPlayVisible)
+        {
+            vm.TogglePause();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Space && vm.IsCalibrationVisible)
+        {
+            vm.RecordVideoCalibrationTap();
+            e.Handled = true;
+        }
+    }
+
+    private async void OnImportFileClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm || StorageProvider is null)
+        {
+            return;
+        }
+
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Импорт табулатуры (Guitar Pro / MusicXML / alphaTex)",
+            AllowMultiple = true,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("Табулатуры")
+                {
+                    Patterns = ["*.gp", "*.gpx", "*.gp5", "*.gp4", "*.gp3", "*.xml", "*.musicxml", "*.alphatex", "*.tex"]
+                }
+            ]
+        });
+
+        foreach (var file in files)
+        {
+            if (file.TryGetLocalPath() is { } localPath)
+            {
+                vm.ImportTabFile(localPath);
+            }
+        }
+    }
+
+    private void OnFileDrop(object? sender, DragEventArgs e)
+    {
+        if (ViewModel is not { } vm)
+        {
+            return;
+        }
+
+        var items = e.DataTransfer.TryGetFiles();
+        if (items is null)
+        {
+            return;
+        }
+
+        foreach (var item in items)
+        {
+            if (item.TryGetLocalPath() is { } path)
+            {
+                vm.ImportTabFile(path);
+            }
+        }
+    }
+}

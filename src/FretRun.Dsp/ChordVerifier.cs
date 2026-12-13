@@ -112,6 +112,47 @@ public sealed class ChordVerifier : IChordVerifier
             }
         }
 
+        // Also mark intermodulation products of expected fundamentals (power chords / dyads under overdrive).
+        if (expectedCount is >= 2 and <= 3)
+        {
+            for (int i = 0; i < expectedCount; i++)
+            {
+                double fa = MusicTheory.MidiToHz(uniqueExpected[i]);
+                for (int j = i + 1; j < expectedCount; j++)
+                {
+                    double fb = MusicTheory.MidiToHz(uniqueExpected[j]);
+                    int interval = Math.Abs(uniqueExpected[j] - uniqueExpected[i]) % 12;
+                    if (interval is 5 or 7) // Perfect fifth / fourth power chord dyad
+                    {
+                        double sum = fa + fb;
+                        for (int h = 1; h <= 4; h++)
+                        {
+                            MarkFrequencyExplained(sum * h, peakCount, 45f, peakExplained);
+                        }
+
+                        MarkFrequencyExplained(2.0 * fa + fb, peakCount, 45f, peakExplained);
+                        MarkFrequencyExplained(2.0 * (2.0 * fa + fb), peakCount, 45f, peakExplained);
+                        MarkFrequencyExplained(2.0 * fb + fa, peakCount, 45f, peakExplained);
+                        MarkFrequencyExplained(2.0 * (2.0 * fb + fa), peakCount, 45f, peakExplained);
+                        if (2.0 * fb > fa)
+                        {
+                            MarkFrequencyExplained(2.0 * fb - fa, peakCount, 45f, peakExplained);
+                        }
+
+                        // Higher-order IMD on virtual sub-fundamental |fb - fa| above 250 Hz (keeps low wrong fundamentals strictly checked)
+                        double fDiff = Math.Abs(fb - fa);
+                        if (fDiff > 25.0)
+                        {
+                            for (int k = 7; k <= 30 && k * fDiff <= 1350.0; k++)
+                            {
+                                MarkFrequencyExplained(k * fDiff, peakCount, 42f, peakExplained);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (maxExpected < 1e-4f)
         {
             return new ChordVerification(0f, 0, expectedCount, 1f, false);
@@ -175,15 +216,20 @@ public sealed class ChordVerifier : IChordVerifier
         bool hasClearWrongString = maxUnexplainedHarmonicPair > avgExpectedPeak * 0.22f;
 
         float matchRatio = matched / (float)expectedCount;
-        float score = Math.Clamp(matchRatio * (1f - 1.5f * foreignRatio) * (hasClearWrongString ? 0.55f : 1f), 0f, 1f);
+        bool penalizeWrongPair = expectedCount >= 3 && hasClearWrongString;
+        float score = Math.Clamp(matchRatio * (1f - 1.5f * foreignRatio) * (penalizeWrongPair ? 0.55f : 1f), 0f, 1f);
 
         int requiredMatches = expectedCount <= 2
             ? expectedCount
             : (int)Math.Ceiling(0.75 * expectedCount);
 
+        // 2-note power chords require 100% of expected notes to match, so we can allow slightly
+        // more broadband overdrive intermodulation energy without hurting wrong-note rejection.
+        float effectiveMaxForeign = expectedCount <= 2 ? MathF.Max(MaxForeignRatio, 0.22f) : MaxForeignRatio;
+
         bool isMatch = matched >= requiredMatches
-            && !hasClearWrongString
-            && foreignRatio <= MaxForeignRatio
+            && (expectedCount <= 2 || !hasClearWrongString)
+            && foreignRatio <= effectiveMaxForeign
             && score >= MinScoreThreshold;
 
         return new ChordVerification(score, matched, expectedCount, foreignRatio, isMatch);
@@ -242,8 +288,17 @@ public sealed class ChordVerifier : IChordVerifier
     private float MatchPeak(int midi, int harmonic, int peakCount, float centsTol, Span<bool> peakExplained)
     {
         double targetHz = MusicTheory.MidiToHz(midi) * harmonic;
-        float bestAmp = 0f;
+        return MarkFrequencyExplained(targetHz, peakCount, centsTol, peakExplained);
+    }
 
+    private float MarkFrequencyExplained(double targetHz, int peakCount, float centsTol, Span<bool> peakExplained)
+    {
+        if (targetHz < 50.0 || targetHz > 2500.0)
+        {
+            return 0f;
+        }
+
+        float bestAmp = 0f;
         for (int p = 0; p < peakCount; p++)
         {
             double cents = Math.Abs(MusicTheory.CentsDifference(_peakHz[p], targetHz));

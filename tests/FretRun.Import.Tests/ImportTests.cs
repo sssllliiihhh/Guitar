@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using FretRun.Core;
+using FretRun.Import;
+using FretRun.TestKit;
+using Xunit;
+
+namespace FretRun.Import.Tests;
+
+public sealed class ImportTests
+{
+    [Fact]
+    public void AlphaTex_OpenStrings_VerifiesStringIndexingAndMidiMapping()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: true);
+
+        Assert.Equal("Open Strings Warmup", song.Title);
+        Assert.Equal("FretRun Exercises", song.Artist);
+        Assert.Equal(6, song.Tuning.StringCount);
+        Assert.Equal(40, song.Tuning.OpenStringMidi[0]); // 6th string E2
+        Assert.Equal(64, song.Tuning.OpenStringMidi[5]); // 1st string E4
+        Assert.NotNull(song.BackingMidiBytes);
+        Assert.True(song.BackingMidiBytes!.Length > 32);
+
+        // First 6 notes: 0.6 (E2=40), 0.5 (A2=45), 0.4 (D3=50), 0.3 (G3=55), 0.2 (B3=59), 0.1 (E4=64).
+        int[] expectedMidi = [40, 45, 50, 55, 59, 64];
+        int[] expectedStringIdx = [0, 1, 2, 3, 4, 5];
+
+        Assert.True(song.Events.Count >= 6);
+        for (int i = 0; i < 6; i++)
+        {
+            var note = song.Events[i].Notes[0];
+            Assert.Equal(expectedStringIdx[i], note.StringIndex);
+            Assert.Equal(0, note.Fret);
+            Assert.Equal(expectedMidi[i], note.Midi);
+            Assert.Equal(song.Tuning.GetMidi(note.StringIndex, note.Fret), note.Midi);
+        }
+    }
+
+    [Fact]
+    public void AlphaTex_DropDTuning_ParsesCustomTuningAndPowerChords()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.PowerChordsRiff);
+
+        Assert.Equal(38, song.Tuning.OpenStringMidi[0]); // Low D2
+        Assert.Equal(45, song.Tuning.OpenStringMidi[1]); // A2
+        Assert.True(song.Events[0].IsChord);
+        Assert.Equal([38, 45], song.Events[0].Notes.Select(n => n.Midi).ToArray());
+    }
+
+    [Fact]
+    public void AlphaTex_Capo2_ShiftsMidiPitchUpTwoSemitones()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.CapoStudy);
+
+        Assert.Equal(2, song.Tuning.Capo);
+        Assert.Equal(42, song.Events[0].Notes[0].Midi); // Open 6th string + Capo 2 = F#2 (42)
+        Assert.Equal(song.Tuning.GetMidi(song.Events[0].Notes[0].StringIndex, song.Events[0].Notes[0].Fret), song.Events[0].Notes[0].Midi);
+    }
+
+    [Fact]
+    public void AlphaTex_TempoAndTimeSignatureChange_ComputesExactNoteTimes()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.TempoChangeEtude);
+
+        Assert.True(song.TempoMap.Count >= 2);
+        // Bar 1: 4 quarters at 100 BPM -> 0.6 s per quarter -> bar 2 starts at 2.4 s.
+        Assert.Equal(0.0, song.Events[0].TimeSec, 2);
+        Assert.Equal(0.6, song.Events[1].TimeSec, 2);
+        Assert.Equal(2.4, song.Events[4].TimeSec, 2);
+        // Bar 2: 140 BPM -> 60/140 = 0.4286 s per quarter.
+        Assert.Equal(2.4 + 60.0 / 140.0, song.Events[5].TimeSec, 2);
+    }
+
+    [Fact]
+    public void AlphaTex_TechniquesShowcase_ExtractsBendVibratoSlideHammerOn()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.TechniquesShowcase);
+
+        Assert.Contains(song.Events, e => e.HasTechnique(Technique.Bend));
+        Assert.Contains(song.Events, e => e.HasTechnique(Technique.Vibrato));
+        Assert.Contains(song.Events, e => e.HasTechnique(Technique.SlideUp) || e.HasTechnique(Technique.SlideDown));
+        Assert.Contains(song.Events, e => e.HasTechnique(Technique.HammerOn));
+    }
+
+    [Fact]
+    public void Gp7Roundtrip_ExportAndReimport_PreservesNotesAndTuning()
+    {
+        var original = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OdeToJoy, generateBackingMidi: false);
+        byte[] gp7Bytes = TabImporter.ExportAlphaTexToGp7Bytes(AlphaTexFixtures.OdeToJoy);
+
+        Assert.True(gp7Bytes.Length > 100);
+
+        var reloaded = TabImporter.LoadFromBytes(gp7Bytes, "gp", generateBackingMidi: false);
+        Assert.Equal(original.Title, reloaded.Title);
+        Assert.Equal(original.Events.Count, reloaded.Events.Count);
+        for (int i = 0; i < original.Events.Count; i++)
+        {
+            Assert.Equal(original.Events[i].PrimaryMidi, reloaded.Events[i].PrimaryMidi);
+            Assert.Equal(original.Events[i].TimeSec, reloaded.Events[i].TimeSec, 2);
+        }
+    }
+
+    [Fact]
+    public void BuiltinChartsDirectory_AllChartsParseCleanly()
+    {
+        string chartsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "charts"));
+        Assert.True(Directory.Exists(chartsDir), $"Charts directory not found: {chartsDir}");
+
+        var files = Directory.GetFiles(chartsDir, "*.alphatex");
+        Assert.True(files.Length >= 5);
+
+        foreach (var file in files)
+        {
+            var song = TabImporter.LoadFromFile(file, generateBackingMidi: true);
+            Assert.NotEmpty(song.Events);
+            Assert.NotEmpty(song.Sections);
+            Assert.NotNull(song.BackingMidiBytes);
+
+            // Verify DifficultyGenerator produces valid charts across all 5 levels.
+            for (int lvl = 1; lvl <= 5; lvl++)
+            {
+                var lvlEvents = DifficultyGenerator.GenerateLevel(song, lvl);
+                Assert.NotEmpty(lvlEvents);
+            }
+        }
+    }
+}

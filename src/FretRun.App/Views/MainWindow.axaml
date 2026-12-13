@@ -1,0 +1,391 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:FretRun.App.ViewModels"
+        xmlns:svc="using:FretRun.App.Services"
+        xmlns:core="using:FretRun.Core"
+        xmlns:imp="using:FretRun.Import"
+        xmlns:ctrl="using:FretRun.App.Controls"
+        x:Class="FretRun.App.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="FretRun — Guitar Rhythm Trainer"
+        Width="1280" Height="780"
+        MinWidth="1024" MinHeight="640"
+        DragDrop.AllowDrop="True">
+
+  <Grid ColumnDefinitions="220,*">
+    <!-- Left Navigation Sidebar -->
+    <Border Grid.Column="0" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="0,0,1,0" Padding="14">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Spacing="6">
+          <TextBlock Text="FRETRUN" FontSize="24" FontWeight="Black" Foreground="#38BDF8" Margin="8,4,0,2" />
+          <TextBlock Text="Open-Source Guitar Game" FontSize="11" Foreground="#64748B" Margin="8,0,0,18" />
+
+          <Button Classes="nav" Content="🎸  Библиотека" Command="{Binding NavigateCommand}" CommandParameter="Library" />
+          <Button Classes="nav" Content="▶  Играть" Command="{Binding NavigateCommand}" CommandParameter="Play" />
+          <Button Classes="nav" Content="🎵  Тюнер" Command="{Binding NavigateCommand}" CommandParameter="Tuner" />
+          <Button Classes="nav" Content="⏱  Калибровка" Command="{Binding NavigateCommand}" CommandParameter="Calibration" />
+          <Button Classes="nav" Content="⚙  Настройки аудио" Command="{Binding NavigateCommand}" CommandParameter="Settings" />
+        </StackPanel>
+
+        <Border DockPanel.Dock="Bottom" Background="#111827" CornerRadius="8" Padding="10" Margin="0,12,0,0">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Статус" FontSize="11" FontWeight="SemiBold" Foreground="#64748B" />
+            <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="#CBD5E1" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+      </DockPanel>
+    </Border>
+
+    <!-- Main Content Host -->
+    <Grid Grid.Column="1" Margin="20">
+
+      <!-- 1. LIBRARY SCREEN -->
+      <Grid IsVisible="{Binding IsLibraryVisible}" RowDefinitions="Auto,*,Auto" ColumnDefinitions="2*,320">
+        <StackPanel Grid.Row="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="10" Margin="0,0,0,14">
+          <TextBox PlaceholderText="Поиск песни или исполнителя..." Text="{Binding SearchQuery}" Width="340" />
+          <Button Classes="primary" Content="+ Импорт файла (.gp / .xml / .alphatex)" Click="OnImportFileClick" />
+          <Button Content="🌐 Найти на Songsterr" Command="{Binding OpenSongsterrSearchCommand}" />
+        </StackPanel>
+
+        <!-- Song List -->
+        <Border Grid.Row="1" Grid.Column="0" Classes="card" Margin="0,0,14,0">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Text="Библиотека песен (поддерживается Drag &amp; Drop файлов)" FontWeight="SemiBold" Foreground="#94A3B8" Margin="0,0,0,10" />
+            <ListBox ItemsSource="{Binding Songs}" SelectedItem="{Binding SelectedSong}" Background="Transparent">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="svc:LibrarySongEntry">
+                  <Grid ColumnDefinitions="*,Auto,Auto" Margin="4,6">
+                    <StackPanel Grid.Column="0" Spacing="2">
+                      <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" />
+                      <TextBlock Text="{Binding Artist}" FontSize="12" Foreground="#94A3B8" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" HorizontalAlignment="Right">
+                      <TextBlock Text="{Binding TuningName}" FontSize="12" Foreground="#38BDF8" HorizontalAlignment="Right" />
+                      <TextBlock Text="{Binding SourceFormat}" FontSize="11" Foreground="#64748B" HorizontalAlignment="Right" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Width="90" HorizontalAlignment="Right">
+                      <TextBlock Text="{Binding BestScore, StringFormat='{}{0} pts'}" FontSize="13" FontWeight="Bold" Foreground="#22C55E" HorizontalAlignment="Right" />
+                      <TextBlock Text="{Binding BestAccuracy, StringFormat='{}{0:F0}%'}" FontSize="11" Foreground="#CBD5E1" HorizontalAlignment="Right" />
+                    </StackPanel>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Border>
+
+        <!-- Selected Song Launch Panel -->
+        <Border Grid.Row="1" Grid.Column="1" Classes="card">
+          <StackPanel Spacing="12">
+            <TextBlock Text="Параметры запуска" FontSize="16" FontWeight="Bold" Foreground="#F8FAFC" />
+            <TextBlock Text="{Binding SelectedSong.Title, FallbackValue='Выберите песню'}" FontSize="18" FontWeight="SemiBold" Foreground="#38BDF8" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding SelectedSong.Artist}" Foreground="#94A3B8" />
+
+            <TextBlock Text="Дорожка табулатуры:" FontSize="12" Foreground="#94A3B8" Margin="0,6,0,0" />
+            <ComboBox ItemsSource="{Binding SelectedSongTracks}" SelectedItem="{Binding SelectedTrack}" HorizontalAlignment="Stretch">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="imp:TrackSummary">
+                  <TextBlock Text="{Binding Name}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Сложность (1–5):" VerticalAlignment="Center" Foreground="#CBD5E1" />
+              <Slider Minimum="1" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True" Width="130" Value="{Binding SelectedDifficultyLevel}" />
+              <TextBlock Text="{Binding SelectedDifficultyLevel}" FontWeight="Bold" VerticalAlignment="Center" Foreground="#38BDF8" />
+            </StackPanel>
+
+            <CheckBox Content="Динамическая сложность (по фразам)" IsChecked="{Binding UseDynamicDifficulty}" />
+            <CheckBox Content="Wait Mode (ждать правильную ноту)" IsChecked="{Binding UseWaitMode}" />
+            <CheckBox Content="Метроном" IsChecked="{Binding MetronomeEnabled}" />
+
+            <Button Classes="accent" Content="🎸 Играть (электрогитара)" Command="{Binding PlaySelectedWithGuitarCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,10,0,0" />
+            <Button Classes="primary" Content="▶ Демо-режим (синтетика)" Command="{Binding PlaySelectedDemoCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- 2. PLAY SCREEN -->
+      <Grid IsVisible="{Binding IsPlayVisible}" RowDefinitions="Auto,Auto,*">
+        <!-- Top HUD -->
+        <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="{Binding PlayingTitle}" FontSize="18" FontWeight="Bold" Foreground="#F8FAFC" />
+              <TextBlock Text="{Binding PlayingArtist}" FontSize="12" Foreground="#94A3B8" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="18,0" HorizontalAlignment="Center">
+              <TextBlock Text="ОЧКИ" FontSize="10" Foreground="#64748B" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding LiveScore}" FontSize="22" FontWeight="Black" Foreground="#38BDF8" HorizontalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Margin="18,0" HorizontalAlignment="Center">
+              <TextBlock Text="КОМБО" FontSize="10" Foreground="#64748B" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding LiveCombo}" FontSize="22" FontWeight="Black" Foreground="#22C55E" HorizontalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Grid.Column="3" Margin="18,0" HorizontalAlignment="Center">
+              <TextBlock Text="МНОЖИТЕЛЬ" FontSize="10" Foreground="#64748B" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding LiveMultiplier, StringFormat='x{0}'}" FontSize="22" FontWeight="Black" Foreground="#F59E0B" HorizontalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Grid.Column="4" Margin="18,0" HorizontalAlignment="Center">
+              <TextBlock Text="ТОЧНОСТЬ" FontSize="10" Foreground="#64748B" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding LiveAccuracy, StringFormat='{}{0:F1}%'}" FontSize="22" FontWeight="Black" Foreground="#E2E8F0" HorizontalAlignment="Center" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Practice / Riff Repeater Toolbar -->
+        <Border Grid.Row="1" Classes="card" Padding="12,8" Margin="0,0,0,10">
+          <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Button Content="⏸ Пауза (Esc)" Command="{Binding TogglePauseCommand}" Margin="0,0,8,0" />
+            <Button Content="↺ Рестарт" Command="{Binding RestartSongCommand}" Margin="0,0,14,0" />
+
+            <TextBlock Text="Скорость:" VerticalAlignment="Center" Foreground="#94A3B8" Margin="0,0,6,0" />
+            <Slider Minimum="0.5" Maximum="1.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Width="120" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding PlaybackSpeed, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#38BDF8" Margin="6,0,16,0" />
+
+            <TextBlock Text="Секция:" VerticalAlignment="Center" Foreground="#94A3B8" Margin="0,0,6,0" />
+            <ComboBox ItemsSource="{Binding CurrentSongSections}" SelectedItem="{Binding SelectedSection}" Width="150" Margin="0,0,8,0">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="core:Section">
+                  <TextBlock Text="{Binding Name}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Content="🔁 Riff Repeater" Command="{Binding ToggleRiffRepeaterCommand}" Margin="0,0,12,0" />
+
+            <Button Classes="primary" Content="■ Итоги" Command="{Binding FinishSessionNowCommand}" />
+          </WrapPanel>
+        </Border>
+
+        <!-- SkiaSharp Highway + Mini-Fretboard -->
+        <Border Grid.Row="2" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
+          <ctrl:HighwayControl x:Name="GuitarHighway" />
+        </Border>
+      </Grid>
+
+      <!-- 3. RESULTS SCREEN -->
+      <ScrollViewer IsVisible="{Binding IsResultsVisible}">
+        <StackPanel Spacing="16">
+          <Border Classes="card">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Итоги сессии" FontSize="24" FontWeight="Bold" Foreground="#F8FAFC" />
+                <TextBlock Text="{Binding PlayingTitle}" FontSize="16" Foreground="#38BDF8" />
+                <TextBlock Text="{Binding StarsDisplay}" FontSize="36" Foreground="#FACC15" />
+                <TextBlock Text="{Binding WeakestSectionHint}" Foreground="#CBD5E1" TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                <Button Classes="accent" Content="🔁 Тренировать слабую секцию" Command="{Binding PracticeWeakestSectionCommand}" />
+                <Button Classes="primary" Content="↺ Сыграть ещё раз" Command="{Binding RestartSongCommand}" />
+                <Button Content="← В библиотеку" Command="{Binding NavigateCommand}" CommandParameter="Library" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <UniformGrid Columns="5">
+            <Border Classes="card" Margin="0,0,8,0">
+              <StackPanel>
+                <TextBlock Text="ОЧКИ" FontSize="11" Foreground="#64748B" />
+                <TextBlock Text="{Binding LastResult.TotalScore}" FontSize="26" FontWeight="Black" Foreground="#38BDF8" />
+              </StackPanel>
+            </Border>
+            <Border Classes="card" Margin="4,0">
+              <StackPanel>
+                <TextBlock Text="ТОЧНОСТЬ" FontSize="11" Foreground="#64748B" />
+                <TextBlock Text="{Binding LastResult.AccuracyPercent, StringFormat='{}{0:F1}%'}" FontSize="26" FontWeight="Black" Foreground="#22C55E" />
+              </StackPanel>
+            </Border>
+            <Border Classes="card" Margin="4,0">
+              <StackPanel>
+                <TextBlock Text="МАКС. КОМБО" FontSize="11" Foreground="#64748B" />
+                <TextBlock Text="{Binding LastResult.MaxCombo}" FontSize="26" FontWeight="Black" Foreground="#F59E0B" />
+              </StackPanel>
+            </Border>
+            <Border Classes="card" Margin="4,0">
+              <StackPanel>
+                <TextBlock Text="PERFECT / GOOD / OK" FontSize="11" Foreground="#64748B" />
+                <TextBlock Text="{Binding LastResult.PerfectCount, StringFormat='P:{0}'}" FontSize="16" FontWeight="Bold" Foreground="#22C55E" />
+                <TextBlock Text="{Binding LastResult.GoodCount, StringFormat='G:{0}'}" FontSize="14" Foreground="#38BDF8" />
+              </StackPanel>
+            </Border>
+            <Border Classes="card" Margin="8,0,0,0">
+              <StackPanel>
+                <TextBlock Text="ОШИБКИ (WRONG / MISS)" FontSize="11" Foreground="#64748B" />
+                <TextBlock Text="{Binding LastResult.WrongNoteCount, StringFormat='W:{0}'}" FontSize="16" FontWeight="Bold" Foreground="#FB7185" />
+                <TextBlock Text="{Binding LastResult.MissCount, StringFormat='M:{0}'}" FontSize="14" Foreground="#EF4444" />
+              </StackPanel>
+            </Border>
+          </UniformGrid>
+
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Тепловая карта тактов" FontSize="16" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding MeasureHeatmap}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MeasureHeatmapItem">
+                    <Border Background="{Binding ColorHex}" CornerRadius="6" Padding="10,6" Margin="0,0,8,8">
+                      <TextBlock Text="{Binding Label}" Foreground="White" FontWeight="SemiBold" FontSize="12" />
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- 4. TUNER SCREEN -->
+      <Grid IsVisible="{Binding IsTunerVisible}" RowDefinitions="Auto,*">
+        <Border Grid.Row="0" Classes="card" Margin="0,0,0,14">
+          <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+            <TextBlock Text="Строй:" VerticalAlignment="Center" />
+            <ComboBox ItemsSource="{Binding TuningPresets}" SelectedItem="{Binding SelectedTunerPreset}" Width="180">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="core:Tuning">
+                  <TextBlock Text="{Binding Name}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Text="Каподастр:" VerticalAlignment="Center" />
+            <NumericUpDown Minimum="0" Maximum="12" Value="{Binding TunerCapo}" Width="110" />
+            <Button Classes="primary" Content="🎤 Вкл / Выкл тюнер" Command="{Binding ToggleTunerCommand}" />
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" Classes="card">
+          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" Width="560">
+            <TextBlock Text="{Binding TunerNote}" FontSize="84" FontWeight="Black" Foreground="#38BDF8" HorizontalAlignment="Center" />
+            <TextBlock Text="{Binding TunerHzText}" FontSize="20" Foreground="#94A3B8" HorizontalAlignment="Center" />
+            <ProgressBar Minimum="0" Maximum="100" Value="{Binding TunerMeterProgress}" Height="18" CornerRadius="9" />
+            <TextBlock Text="{Binding TunerCentsText}" FontSize="22" FontWeight="Bold" Foreground="#22C55E" HorizontalAlignment="Center" />
+            <TextBlock Text="{Binding TunerStatusText}" FontSize="16" Foreground="#CBD5E1" HorizontalAlignment="Center" />
+
+            <ItemsControl ItemsSource="{Binding TunerStrings}" HorizontalAlignment="Center" Margin="0,14,0,0">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="10" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:TunerStringItem">
+                  <Border Background="#1E293B" CornerRadius="8" Padding="14,10" Width="74">
+                    <StackPanel HorizontalAlignment="Center">
+                      <TextBlock Text="{Binding StringNumber, StringFormat='Стр.{0}'}" FontSize="11" Foreground="#94A3B8" HorizontalAlignment="Center" />
+                      <TextBlock Text="{Binding NoteName}" FontSize="18" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- 5. CALIBRATION SCREEN -->
+      <StackPanel IsVisible="{Binding IsCalibrationVisible}" Spacing="16" MaxWidth="720" HorizontalAlignment="Left">
+        <Border Classes="card">
+          <StackPanel Spacing="12">
+            <TextBlock Text="Калибровка задержки (аудио и видео)" FontSize="20" FontWeight="Bold" />
+            <TextBlock Text="{Binding CalibrationStatus}" Foreground="#94A3B8" TextWrapping="Wrap" />
+
+            <TextBlock Text="Смещение входа гитары (мс):" Margin="0,8,0,0" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <Slider Minimum="-150" Maximum="150" Value="{Binding InputLatencyOffsetMs}" Width="360" />
+              <TextBlock Text="{Binding InputLatencyOffsetMs, StringFormat='{}{0:+0.0;-0.0;0.0} мс'}" VerticalAlignment="Center" FontWeight="Bold" Foreground="#38BDF8" />
+            </StackPanel>
+
+            <TextBlock Text="Смещение видео хайвея (мс):" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <Slider Minimum="-150" Maximum="150" Value="{Binding VideoLatencyOffsetMs}" Width="360" />
+              <TextBlock Text="{Binding VideoLatencyOffsetMs, StringFormat='{}{0:+0.0;-0.0;0.0} мс'}" VerticalAlignment="Center" FontWeight="Bold" Foreground="#38BDF8" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
+              <Button Classes="primary" Content="⚡ Тест вспышек (видео)" Command="{Binding StartVideoCalibrationCommand}" />
+              <Button Content="Стоп" Command="{Binding StopVideoCalibrationCommand}" />
+              <Button Classes="accent" Content="Сохранить" Command="{Binding SaveSettingsCommand}" />
+            </StackPanel>
+
+            <Border Height="90" CornerRadius="10" Background="#1E293B" Margin="0,8,0,0">
+              <Border Background="#FACC15" CornerRadius="10" IsVisible="{Binding IsFlashActive}" />
+            </Border>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+
+      <!-- 6. AUDIO SETTINGS SCREEN -->
+      <ScrollViewer IsVisible="{Binding IsSettingsVisible}">
+        <StackPanel Spacing="16" MaxWidth="760" HorizontalAlignment="Left">
+          <Border Classes="card">
+            <StackPanel Spacing="12">
+              <TextBlock Text="Аудиоинтерфейс и драйвер" FontSize="20" FontWeight="Bold" />
+
+              <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="Драйвер / Бэкенд:" VerticalAlignment="Center" />
+                <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding AvailableBackends}" SelectedItem="{Binding SelectedAudioBackend}" Width="260" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="Устройство:" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                  <ComboBox ItemsSource="{Binding AudioDevices}" SelectedItem="{Binding SelectedAudioDevice}" Width="360">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="core:AudioDeviceInfo">
+                        <TextBlock Text="{Binding Name}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <Button Content="Обновить" Command="{Binding RefreshDevicesCommand}" />
+                </StackPanel>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="Входной канал (0=In1, 1=In2):" VerticalAlignment="Center" />
+                <NumericUpDown Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="15" Value="{Binding InputChannel}" Width="120" HorizontalAlignment="Left" />
+
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="Частота / Буфер:" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                  <ComboBox ItemsSource="{Binding AvailableSampleRates}" SelectedItem="{Binding SampleRate}" Width="120" />
+                  <ComboBox ItemsSource="{Binding AvailableBufferSizes}" SelectedItem="{Binding BufferFrames}" Width="120" />
+                </StackPanel>
+
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="Уровень входа:" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                  <ProgressBar Minimum="0" Maximum="100" Value="{Binding TestInputLevel}" Width="260" Height="16" VerticalAlignment="Center" />
+                  <Button Content="Тест входа" Command="{Binding ToggleAudioInputTestCommand}" />
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Геймплей, бэкинг и SoundFont" FontSize="18" FontWeight="Bold" />
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Text="Строгость окон судьи:" VerticalAlignment="Center" Width="180" />
+                <ComboBox ItemsSource="{Binding AvailableTimingPresets}" SelectedItem="{Binding SelectedTimingPreset}" Width="180" />
+              </StackPanel>
+              <CheckBox Content="Прощать ошибку на октаву" IsChecked="{Binding ForgiveOctaves}" />
+              <CheckBox Content="Включить бэкинг-трек (MeltySynth)" IsChecked="{Binding BackingEnabled}" />
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Text="Громкость бэкинга:" VerticalAlignment="Center" Width="180" />
+                <Slider Minimum="0" Maximum="1" Value="{Binding BackingVolume}" Width="220" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Text="Громкость метронома:" VerticalAlignment="Center" Width="180" />
+                <Slider Minimum="0" Maximum="1" Value="{Binding MetronomeVolume}" Width="220" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Text="Файл SoundFont (.sf2):" VerticalAlignment="Center" Width="180" />
+                <TextBox Text="{Binding SoundFontPath}" PlaceholderText="Путь к GeneralUser_GS.sf2 (опционально)" Width="360" />
+              </StackPanel>
+              <Button Classes="accent" Content="💾 Сохранить настройки" Command="{Binding SaveSettingsCommand}" HorizontalAlignment="Left" Margin="0,8,0,0" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</Window>

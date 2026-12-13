@@ -48,7 +48,7 @@ public static class AlphaTexFixtures
         \title "Drop D Power Riff"
         \artist "FretRun Exercises"
         \tempo 116
-        \tuning D2 A2 D3 G3 B3 E4
+        \tuning E4 B3 G3 D3 A2 D2
         .
         :4 (0.6 0.5) (0.6 0.5) (3.6 3.5) (5.6 5.5) |
         (0.6 0.5) (0.6 0.5) (6.6 6.5) (5.6 5.5) |

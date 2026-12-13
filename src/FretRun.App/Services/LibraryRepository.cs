@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using FretRun.Core;
+using FretRun.Import;
+using Microsoft.Data.Sqlite;
+
+namespace FretRun.App.Services;
+
+public sealed record LibrarySongEntry(
+    string Id,
+    string Title,
+    string Artist,
+    string SourcePath,
+    string SourceFormat,
+    string TuningName,
+    double DurationSec,
+    int BestScore,
+    double BestAccuracy,
+    int BestStars);
+
+public sealed record HighScoreEntry(
+    long Id,
+    string SongId,
+    int Score,
+    double AccuracyPercent,
+    int MaxCombo,
+    int Stars,
+    string Mode,
+    string PlayedUtc);
+
+/// <summary>
+/// SQLite-backed local song library and high-score store (%AppData%\FretRun\fretrun.db).
+/// </summary>
+public sealed class LibraryRepository
+{
+    private readonly string _connectionString;
+
+    public LibraryRepository(string? customDbPath = null)
+    {
+        string dbPath = customDbPath ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "FretRun",
+            "fretrun.db");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dbPath)) ?? ".");
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString();
+        EnsureSchema();
+    }
+
+    private void EnsureSchema()
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS Songs (
+                Id TEXT PRIMARY KEY,
+                Title TEXT NOT NULL,
+                Artist TEXT NOT NULL,
+                SourcePath TEXT NOT NULL UNIQUE,
+                SourceFormat TEXT NOT NULL,
+                TuningName TEXT NOT NULL,
+                DurationSec REAL NOT NULL,
+                AddedUtc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS HighScores (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                SongId TEXT NOT NULL,
+                Score INTEGER NOT NULL,
+                AccuracyPercent REAL NOT NULL,
+                MaxCombo INTEGER NOT NULL,
+                Stars INTEGER NOT NULL,
+                Mode TEXT NOT NULL,
+                PlayedUtc TEXT NOT NULL,
+                FOREIGN KEY(SongId) REFERENCES Songs(Id) ON DELETE CASCADE
+            );
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SeedBuiltinCharts(string chartsDirectory)
+    {
+        if (!Directory.Exists(chartsDirectory))
+        {
+            return;
+        }
+
+        foreach (string file in Directory.GetFiles(chartsDirectory, "*.alphatex").OrderBy(f => f))
+        {
+            try
+            {
+                string full = Path.GetFullPath(file);
+                if (!ExistsByPath(full))
+                {
+                    var song = TabImporter.LoadFromFile(full, generateBackingMidi: false);
+                    UpsertSong(song, full);
+                }
+            }
+            catch
+            {
+                // Skip malformed user files.
+            }
+        }
+    }
+
+    public LibrarySongEntry ImportAndRegisterFile(string filePath)
+    {
+        string full = Path.GetFullPath(filePath);
+        var song = TabImporter.LoadFromFile(full, generateBackingMidi: false);
+        string id = UpsertSong(song, full);
+        return GetAllSongs().First(s => s.Id == id);
+    }
+
+    public string UpsertSong(Song song, string fullPath)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        using (var check = conn.CreateCommand())
+        {
+            check.CommandText = "SELECT Id FROM Songs WHERE SourcePath = $path";
+            check.Parameters.AddWithValue("$path", fullPath);
+            if (check.ExecuteScalar() is string existingId)
+            {
+                using var upd = conn.CreateCommand();
+                upd.CommandText = """
+                    UPDATE Songs
+                    SET Title = $title, Artist = $artist, SourceFormat = $fmt, TuningName = $tuning, DurationSec = $dur
+                    WHERE Id = $id
+                    """;
+                upd.Parameters.AddWithValue("$id", existingId);
+                upd.Parameters.AddWithValue("$title", song.Title);
+                upd.Parameters.AddWithValue("$artist", song.Artist);
+                upd.Parameters.AddWithValue("$fmt", song.SourceFormat);
+                upd.Parameters.AddWithValue("$tuning", song.Tuning.Name);
+                upd.Parameters.AddWithValue("$dur", song.DurationSec);
+                upd.ExecuteNonQuery();
+                return existingId;
+            }
+        }
+
+        string id = string.IsNullOrWhiteSpace(song.Id) ? Guid.NewGuid().ToString("N") : song.Id;
+        using var ins = conn.CreateCommand();
+        ins.CommandText = """
+            INSERT INTO Songs (Id, Title, Artist, SourcePath, SourceFormat, TuningName, DurationSec, AddedUtc)
+            VALUES ($id, $title, $artist, $path, $fmt, $tuning, $dur, $added)
+            """;
+        ins.Parameters.AddWithValue("$id", id);
+        ins.Parameters.AddWithValue("$title", song.Title);
+        ins.Parameters.AddWithValue("$artist", song.Artist);
+        ins.Parameters.AddWithValue("$path", fullPath);
+        ins.Parameters.AddWithValue("$fmt", song.SourceFormat);
+        ins.Parameters.AddWithValue("$tuning", song.Tuning.Name);
+        ins.Parameters.AddWithValue("$dur", song.DurationSec);
+        ins.Parameters.AddWithValue("$added", DateTime.UtcNow.ToString("O"));
+        ins.ExecuteNonQuery();
+        return id;
+    }
+
+    public void RecordResult(string songId, SessionResult result, string mode)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO HighScores (SongId, Score, AccuracyPercent, MaxCombo, Stars, Mode, PlayedUtc)
+            VALUES ($songId, $score, $acc, $combo, $stars, $mode, $utc)
+            """;
+        cmd.Parameters.AddWithValue("$songId", songId);
+        cmd.Parameters.AddWithValue("$score", result.TotalScore);
+        cmd.Parameters.AddWithValue("$acc", result.AccuracyPercent);
+        cmd.Parameters.AddWithValue("$combo", result.MaxCombo);
+        cmd.Parameters.AddWithValue("$stars", result.Stars);
+        cmd.Parameters.AddWithValue("$mode", mode);
+        cmd.Parameters.AddWithValue("$utc", DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<LibrarySongEntry> GetAllSongs(string? searchFilter = null)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                s.Id, s.Title, s.Artist, s.SourcePath, s.SourceFormat, s.TuningName, s.DurationSec,
+                COALESCE(MAX(h.Score), 0) AS BestScore,
+                COALESCE(MAX(h.AccuracyPercent), 0.0) AS BestAcc,
+                COALESCE(MAX(h.Stars), 0) AS BestStars
+            FROM Songs s
+            LEFT JOIN HighScores h ON h.SongId = s.Id
+            WHERE ($q IS NULL OR s.Title LIKE $like OR s.Artist LIKE $like)
+            GROUP BY s.Id
+            ORDER BY s.Title ASC
+            """;
+
+        bool hasFilter = !string.IsNullOrWhiteSpace(searchFilter);
+        cmd.Parameters.AddWithValue("$q", hasFilter ? searchFilter! : DBNull.Value);
+        cmd.Parameters.AddWithValue("$like", hasFilter ? $"%{searchFilter!.Trim()}%" : DBNull.Value);
+
+        var list = new List<LibrarySongEntry>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new LibrarySongEntry(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetDouble(6),
+                reader.GetInt32(7),
+                reader.GetDouble(8),
+                reader.GetInt32(9)));
+        }
+
+        return list;
+    }
+
+    public IReadOnlyList<HighScoreEntry> GetTopScores(string songId, int limit = 10)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, SongId, Score, AccuracyPercent, MaxCombo, Stars, Mode, PlayedUtc
+            FROM HighScores
+            WHERE SongId = $songId
+            ORDER BY Score DESC
+            LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$songId", songId);
+        cmd.Parameters.AddWithValue("$limit", limit);
+
+        var list = new List<HighScoreEntry>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new HighScoreEntry(
+                r.GetInt64(0),
+                r.GetString(1),
+                r.GetInt32(2),
+                r.GetDouble(3),
+                r.GetInt32(4),
+                r.GetInt32(5),
+                r.GetString(6),
+                r.GetString(7)));
+        }
+
+        return list;
+    }
+
+    private bool ExistsByPath(string fullPath)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM Songs WHERE SourcePath = $path LIMIT 1";
+        cmd.Parameters.AddWithValue("$path", fullPath);
+        return cmd.ExecuteScalar() is not null;
+    }
+}
