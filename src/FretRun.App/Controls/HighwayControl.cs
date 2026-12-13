@@ -75,6 +75,28 @@ public sealed class HighwayControl : Control
         InvalidateVisual();
     }
 
+    /// <summary>
+    /// Clears visual hit/miss grades for events at or after <paramref name="songTimeSec"/>
+    /// so jumping to an earlier section renders upcoming notes cleanly.
+    /// </summary>
+    public void ResetGradesFrom(double songTimeSec)
+    {
+        int count = Math.Min(_events.Count, _eventGrades.Length);
+        for (int i = 0; i < count; i++)
+        {
+            if (_events[i].TimeSec >= songTimeSec - 0.05)
+            {
+                _eventGrades[i] = null;
+            }
+        }
+
+        _currentTimeSec = songTimeSec;
+        _feedbackText = string.Empty;
+        _lastGrade = null;
+        _feedbackAgeSec = 10.0;
+        InvalidateVisual();
+    }
+
     public void NotifyJudgeEvent(JudgeEvent ev)
     {
         if ((uint)ev.EventIndex < (uint)_eventGrades.Length)

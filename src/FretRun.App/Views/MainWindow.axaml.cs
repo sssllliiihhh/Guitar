@@ -34,6 +34,7 @@ public sealed partial class MainWindow : Window
 
         vm.SongLoadedForHighway += OnSongLoadedForHighway;
         vm.JudgeEventReceived += OnJudgeEventReceived;
+        vm.HighwaySeeked += OnHighwaySeeked;
         vm.SessionStarted += OnSessionStarted;
         vm.SessionStopped += OnSessionStopped;
     }
@@ -46,6 +47,11 @@ public sealed partial class MainWindow : Window
     private void OnJudgeEventReceived(JudgeEvent ev)
     {
         GuitarHighway.NotifyJudgeEvent(ev);
+    }
+
+    private void OnHighwaySeeked(double songTimeSec)
+    {
+        GuitarHighway.ResetGradesFrom(songTimeSec);
     }
 
     private void OnSessionStarted(GameSession session)

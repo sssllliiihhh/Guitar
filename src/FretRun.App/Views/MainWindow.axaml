@@ -203,14 +203,14 @@
             </ComboBox>
             <CheckBox Content="🔊 Колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="0,0,10,0" />
 
-            <ComboBox ItemsSource="{Binding CurrentSongSections}" SelectedItem="{Binding SelectedSection}" Width="115" Margin="0,0,6,0">
+            <ComboBox ItemsSource="{Binding CurrentSongSections}" SelectedItem="{Binding SelectedSection}" Width="125" Margin="0,0,6,0" ToolTip.Tip="Перейти к секции песни">
               <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="core:Section">
                   <TextBlock Text="{Binding Name}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>
             </ComboBox>
-            <Button Content="🔁 Луп" Command="{Binding ToggleRiffRepeaterCommand}" Margin="0,0,8,0" />
+            <Button Content="{Binding LoopButtonText}" Command="{Binding ToggleRiffRepeaterCommand}" Margin="0,0,8,0" />
 
             <Button Classes="primary" Content="■ Итоги" Command="{Binding FinishSessionNowCommand}" />
           </WrapPanel>

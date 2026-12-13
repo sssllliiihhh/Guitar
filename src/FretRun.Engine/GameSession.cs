@@ -197,6 +197,10 @@ public sealed class GameSession : IDisposable
         _metronome.Reset();
         _dsp.Reset();
         _inputRing.Clear();
+        if (startSec > 0.0 && _backend is FileBackend fbStart)
+        {
+            fbStart.SeekSeconds(startSec / Math.Max(0.25, CurrentSpeed));
+        }
 
         _cts = new CancellationTokenSource();
         _isRunning = true;
@@ -278,6 +282,28 @@ public sealed class GameSession : IDisposable
         _backing.SetSpeed(clamped);
     }
 
+    /// <summary>
+    /// Jumps playback (clock, backing synth, demo audio, and judge) directly to the given song timestamp (e.g. a selected section).
+    /// </summary>
+    public void SeekToSeconds(double seconds)
+    {
+        double clamped = Math.Clamp(seconds, 0.0, Math.Max(0.0, _song.DurationSec));
+        _pendingChordIdx = -1;
+        _inputRing.Clear();
+        _dsp.Reset();
+        _metronome.Reset();
+        _amp.Reset();
+
+        _judge.SeekToTime(clamped);
+        _clock.SeekToSeconds(clamped);
+        _backing.Seek(clamped);
+
+        if (_backend is FileBackend fb)
+        {
+            fb.SeekSeconds(clamped / Math.Max(0.25, CurrentSpeed));
+        }
+    }
+
     public SessionResult Stop()
     {
         if (!_isRunning)
@@ -342,8 +368,10 @@ public sealed class GameSession : IDisposable
 
     private void ProcessDspHop(float[] hop, long dspSamplePos, List<JudgeEvent> emitted)
     {
-        // Current song time at the end of this hop (accounts for speed scaling).
-        double songTimeSec = _clock.Seconds;
+        // Exact song time at the end of this hop: _clock.Seconds is at the _inputRing write head,
+        // so subtracting queued unread samples removes any OS Thread.Sleep scheduling jitter.
+        double queuedSec = (_inputRing.AvailableRead / (double)_dsp.SampleRate) * CurrentSpeed;
+        double songTimeSec = Math.Max(0.0, _clock.Seconds - queuedSec);
         _clock.IsWaiting = _judge.ShouldWaitAt(songTimeSec);
 
         // Riff Repeater loop boundary check.
@@ -355,7 +383,7 @@ public sealed class GameSession : IDisposable
 
         _dsp.ProcessHop(hop, dspSamplePos, out bool hasOnset, out var onset, out bool hasConfirmed, out var confirmed);
 
-        // If an onset lands near a chord event, schedule chord verification ~60 ms after onset
+        // If an onset lands near a chord event, schedule chord verification ~105 ms after onset
         // so all strummed strings have settled.
         if (hasOnset)
         {
@@ -364,6 +392,13 @@ public sealed class GameSession : IDisposable
             int candIdx = _judge.FindCandidateIndex(compSec, includeChords: true);
             if (candIdx >= 0 && _activeEvents[candIdx].IsChord)
             {
+                // If another chord was still pending verification (fast repeated chord strums),
+                // verify it immediately before switching to the new chord so it is never dropped!
+                if (_pendingChordIdx >= 0 && _pendingChordIdx != candIdx)
+                {
+                    VerifyPendingChord();
+                }
+
                 // Do not overwrite an already-pending verification for the same chord (e.g. second onset mid-strum).
                 if (_pendingChordIdx != candIdx)
                 {
@@ -380,21 +415,7 @@ public sealed class GameSession : IDisposable
         // Check pending chord verification maturation.
         if (_pendingChordIdx >= 0 && (dspSamplePos + hop.Length) >= _pendingChordVerifyAtSample)
         {
-            var chordEv = _activeEvents[_pendingChordIdx];
-            Span<int> expectedMidi = stackalloc int[Math.Min(chordEv.Notes.Length, 12)];
-            for (int i = 0; i < expectedMidi.Length; i++)
-            {
-                expectedMidi[i] = chordEv.Notes[i].Midi;
-            }
-
-            var ver = _dsp.VerifyRecentChord(expectedMidi, windowSamples: 3072);
-            var judgeEv = _judge.EvaluateChordHit(_pendingChordOnsetSongSec, _pendingChordIdx, ver);
-            if (judgeEv.HasValue)
-            {
-                _eventChannel.Writer.TryWrite(judgeEv.Value);
-            }
-
-            _pendingChordIdx = -1;
+            VerifyPendingChord();
         }
 
         // Confirmed monophonic note evaluation.
@@ -458,6 +479,31 @@ public sealed class GameSession : IDisposable
     private double _pendingChordOnsetSongSec;
     private long _pendingChordVerifyAtSample;
 
+    private void VerifyPendingChord()
+    {
+        if (_pendingChordIdx < 0 || _pendingChordIdx >= _activeEvents.Count)
+        {
+            _pendingChordIdx = -1;
+            return;
+        }
+
+        var chordEv = _activeEvents[_pendingChordIdx];
+        Span<int> expectedMidi = stackalloc int[Math.Min(chordEv.Notes.Length, 12)];
+        for (int i = 0; i < expectedMidi.Length; i++)
+        {
+            expectedMidi[i] = chordEv.Notes[i].Midi;
+        }
+
+        var ver = _dsp.VerifyRecentChord(expectedMidi, windowSamples: 3072);
+        var judgeEv = _judge.EvaluateChordHit(_pendingChordOnsetSongSec, _pendingChordIdx, ver);
+        if (judgeEv.HasValue)
+        {
+            _eventChannel.Writer.TryWrite(judgeEv.Value);
+        }
+
+        _pendingChordIdx = -1;
+    }
+
     private double MapSampleToSongSeconds(long eventSample, long currentDspSample, double currentSongSec)
     {
         double deltaAudioSec = (currentDspSample - eventSample) / (double)_dsp.SampleRate;
@@ -500,6 +546,10 @@ public sealed class GameSession : IDisposable
         _clock.SeekToSeconds(rr.LoopStartSec);
         _backing.Seek(rr.LoopStartSec);
         _metronome.Reset();
+        if (_backend is FileBackend fbLoop && fbLoop.IsRealTime)
+        {
+            fbLoop.SeekSeconds(rr.LoopStartSec / Math.Max(0.25, CurrentSpeed));
+        }
     }
 
     private (double Bpm, int BeatsPerMeasure) GetTempoAt(double songSec)

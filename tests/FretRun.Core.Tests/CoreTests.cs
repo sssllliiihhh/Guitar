@@ -135,4 +135,47 @@ public sealed class CoreTests
         Assert.Equal(3, tracker.UpdateSectionPerformance("Verse", 95.0)); // Level up
         Assert.Equal(2, tracker.UpdateSectionPerformance("Verse", 50.0)); // Level down
     }
+
+    [Fact]
+    public void Judge_SeekToTime_JumpsForwardWithoutPenalizingAndResetsBackward()
+    {
+        var events = Enumerable.Range(0, 8)
+            .Select(i => new ChartEvent(i, 1.0 + i * 1.0, 0.3, [new ChartNote(1.0 + i * 1.0, 0.3, 0, 0, 40, [])], null, i / 4, i % 4))
+            .ToList();
+
+        var song = new Song
+        {
+            Title = "Seek Test",
+            Tuning = Tuning.EStandard,
+            TempoMap = [new TempoPoint(0, 120, 4, 4)],
+            Events = events,
+            Sections =
+            [
+                new Section("Intro", 0.0, 4.0, 0, 0),
+                new Section("Verse2", 4.0, 9.0, 1, 1)
+            ],
+            DurationSec = 9.0
+        };
+
+        var judge = new Judge(song, new JudgeOptions());
+
+        // Jump forward to Verse2 (t = 4.0s -> events 0, 1, 2 at 1s, 2s, 3s are skipped without Miss penalty)
+        judge.SeekToTime(4.0);
+        var skippedMisses = new List<JudgeEvent>();
+        judge.AdvanceTime(4.0, skippedMisses);
+        Assert.Empty(skippedMisses);
+
+        // Event 3 at t = 4.0s should be playable and hit Perfect
+        var hit = judge.EvaluateMonophonicHit(4.0, (float)MusicTheory.MidiToHz(40), 0.95f);
+        Assert.NotNull(hit);
+        Assert.Equal(3, hit.Value.EventIndex);
+        Assert.Equal(HitGrade.Perfect, hit.Value.Grade);
+
+        // Jump backward to Intro (t = 1.0s) -> events from 1.0s onward become playable again
+        judge.SeekToTime(1.0);
+        var hitIntro = judge.EvaluateMonophonicHit(1.0, (float)MusicTheory.MidiToHz(40), 0.95f);
+        Assert.NotNull(hitIntro);
+        Assert.Equal(0, hitIntro.Value.EventIndex);
+        Assert.Equal(HitGrade.Perfect, hitIntro.Value.Grade);
+    }
 }

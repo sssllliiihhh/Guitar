@@ -81,6 +81,28 @@ public sealed class Judge
     }
 
     /// <summary>
+    /// Repositions the judge to <paramref name="songSeconds"/> without penalizing skipped notes before that timestamp.
+    /// Notes at or after <paramref name="songSeconds"/> become playable again (supports jumping forward or backward to any section).
+    /// </summary>
+    public void SeekToTime(double songSeconds)
+    {
+        _nextUnjudgedIndex = 0;
+        for (int i = 0; i < _events.Count; i++)
+        {
+            if (_events[i].TimeSec < songSeconds - 0.05)
+            {
+                _judged[i] = true;
+                _nextUnjudgedIndex = i + 1;
+            }
+            else
+            {
+                _judged[i] = false;
+                _grades[i] = null;
+            }
+        }
+    }
+
+    /// <summary>
     /// Marks any events whose OK window has passed as Miss (disabled in Wait Mode).
     /// </summary>
     public void AdvanceTime(double currentSongSeconds, List<JudgeEvent> emitted)

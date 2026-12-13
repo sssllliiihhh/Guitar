@@ -14,40 +14,47 @@ namespace FretRun.Synth;
 /// </summary>
 public static class DemoGuitarSynth
 {
-    public static float[] RenderDemoPerformance(Song song, int sampleRate = 48000, double speed = 1.0)
+    public static float[] RenderDemoPerformance(
+        Song song,
+        int sampleRate = 48000,
+        double speed = 1.0,
+        IReadOnlyList<ChartEvent>? eventsOverride = null)
     {
+        var events = eventsOverride ?? song.Events;
         double clampedSpeed = Math.Clamp(speed, 0.5, 1.0);
         double totalSec = (Math.Max(song.DurationSec, 2.0) / clampedSpeed) + 1.2;
         int totalSamples = (int)Math.Ceiling(totalSec * sampleRate);
         float[] buffer = new float[Math.Max(sampleRate, totalSamples)];
         var rng = new Random(42);
-        int staggerSamples = (int)(0.014 * sampleRate); // Natural 14 ms guitar strum stagger
+        int staggerSamples = (int)(0.0075 * sampleRate); // Crisp 7.5 ms guitar strum stagger
 
-        for (int i = 0; i < song.Events.Count; i++)
+        for (int i = 0; i < events.Count; i++)
         {
-            var ev = song.Events[i];
+            var ev = events[i];
             double t = ev.TimeSec / clampedSpeed;
-            double nextGap = i + 1 < song.Events.Count
-                ? Math.Max(0.12, (song.Events[i + 1].TimeSec - ev.TimeSec) / clampedSpeed)
+            double nextGap = i + 1 < events.Count
+                ? Math.Max(0.08, (events[i + 1].TimeSec - ev.TimeSec) / clampedSpeed)
                 : Math.Max(0.45, ev.DurationSec / clampedSpeed);
 
-            // Allow chords and ringing notes to overlap slightly like a real ringing guitar,
-            // while keeping fast single notes articulate.
-            double ringFactor = ev.IsChord ? 1.15 : 1.02;
-            double dur = Math.Clamp(Math.Max(ev.DurationSec / clampedSpeed, nextGap * ringFactor), 0.14, 2.2);
+            // Let notes ring naturally while muting cleanly just before the next strike so fast riffs and chord changes stay articulate.
+            double maxRing = nextGap * (ev.IsChord ? 0.94 : 0.96);
+            double desired = Math.Min(ev.DurationSec / clampedSpeed, maxRing);
+            double dur = Math.Clamp(Math.Max(desired, Math.Min(0.18, maxRing)), 0.08, 2.2);
             int durSamples = (int)(dur * sampleRate);
-            int baseStart = Math.Max(480, (int)Math.Round(t * sampleRate));
+            // Ensure event 0 at t=0 starts after one 1024-sample FFT window (21 ms, still Perfect)
+            // so the onset detector sees a clean silence -> attack transition.
+            int baseStart = Math.Max(1024, (int)Math.Round(t * sampleRate));
 
-            // Keep DI level realistic (~0.30..0.42 peak) so amp/pedals saturate warmly instead of slamming into harsh clipping.
-            float baseAmp = ev.IsChord ? 0.44f / MathF.Sqrt(ev.Notes.Length) : 0.36f;
+            // Keep DI level realistic (~0.36..0.52 peak) so amp/pedals saturate warmly and onset detection stays rock-solid.
+            float baseAmp = ev.IsChord ? 0.58f / MathF.Sqrt(ev.Notes.Length) : 0.44f;
 
             for (int n = 0; n < ev.Notes.Length; n++)
             {
                 var note = ev.Notes[n];
                 double hz = MusicTheory.MidiToHz(note.Midi);
-                // Slightly softer velocity on higher strings in a strum + subtle human variation
-                float stringBalance = ev.IsChord ? (1.0f - n * 0.06f) : 1.0f;
-                float humanVel = 0.92f + (float)(rng.NextDouble() * 0.16);
+                // Gently compensate faster cycle decay on higher chord strings so every string in a chord rings evenly.
+                float stringBalance = ev.IsChord ? (1.0f + n * 0.04f) : 1.0f;
+                float humanVel = 0.96f + (float)(rng.NextDouble() * 0.08);
                 bool isPalmMute = note.HasTechnique(Technique.PalmMute);
                 bool isLegato = note.HasTechnique(Technique.HammerOn) || note.HasTechnique(Technique.PullOff);
 
@@ -91,9 +98,10 @@ public static class DemoGuitarSynth
             return;
         }
 
-        // 3-tap symmetric lowpass (0.20, 0.60, 0.20) introduces 1.0 sample delay;
-        // combining with first-order all-pass gives exact pitch across the entire fretboard.
-        double exactDelay = (sr / hz);
+        // Symmetric 3-tap FIR lowpass centered at intDelay has EXACT group delay = intDelay (zero phase skew),
+        // provided the ring buffer holds at least intDelay + 2 past samples so x[n - intDelay - 1] is never overwritten.
+        // Combining with a first-order Thiran all-pass gives sub-cent pitch accuracy across the entire fretboard.
+        double exactDelay = sr / hz;
         int intDelay = Math.Max(4, (int)Math.Floor(exactDelay));
         double frac = exactDelay - intDelay;
         if (frac < 0.2)
@@ -103,12 +111,14 @@ public static class DemoGuitarSynth
         }
 
         double apC = (1.0 - frac) / (1.0 + frac);
-        float[] delay = new float[intDelay + 4];
+        int bufLen = intDelay + 4;
+        float[] delay = new float[bufLen];
 
         // 1. Warm filtered plectrum excitation (2-pass low-pass removes abrasive white-noise hiss!)
         double lp1 = 0.0;
         double lp2 = 0.0;
-        double brightness = palmMute ? 0.14 : (legato ? 0.18 : 0.30);
+        double brightness = palmMute ? 0.22 : (legato ? 0.28 : 0.42);
+        float[] exc = new float[intDelay];
         for (int i = 0; i < intDelay; i++)
         {
             double white = rng.NextDouble() * 2.0 - 1.0;
@@ -116,17 +126,17 @@ public static class DemoGuitarSynth
             lp2 += brightness * (lp1 - lp2);
             // Smooth Hann taper at ends of excitation so loop starts seamlessly without a click
             double win = Math.Sin(Math.PI * i / intDelay);
-            delay[i] = (float)(lp2 * (0.4 + 0.6 * win));
+            exc[i] = (float)(lp2 * (0.45 + 0.55 * win));
         }
 
-        // 2. Pickup / pluck position comb filter (~22% of string length — authentic electric guitar warmth!)
+        // 2. Gentle pickup / pluck position comb filter (~22% of string length — warm guitar character without hollowing fundamentals)
         int pickOffset = Math.Max(1, (int)Math.Round(intDelay * 0.22));
         float[] combed = new float[intDelay];
         float mean = 0f;
         for (int i = 0; i < intDelay; i++)
         {
             int j = (i - pickOffset + intDelay) % intDelay;
-            combed[i] = delay[i] - 0.65f * delay[j];
+            combed[i] = exc[i] - 0.28f * exc[j];
             mean += combed[i];
         }
 
@@ -139,40 +149,45 @@ public static class DemoGuitarSynth
             if (a > peak) peak = a;
         }
 
-        // Normalize excitation energy so low and high notes have consistent, warm loudness.
-        float invPeak = 0.85f / peak;
-        for (int i = 0; i < intDelay; i++)
+        // Normalize excitation energy and seed the ring buffer (including periodic wrap slots for [n-L-1..n-L+1]).
+        float invPeak = 0.90f / peak;
+        for (int i = 0; i < bufLen; i++)
         {
-            delay[i] = combed[i] * invPeak;
+            delay[i] = combed[i % intDelay] * invPeak;
         }
 
         // Frequency-dependent natural string sustain (palm mute damps quickly and warmly).
         double decay = palmMute
-            ? 0.985
-            : (hz < 130.0 ? 0.9978 : (hz < 300.0 ? 0.9968 : 0.9952));
+            ? 0.988
+            : (hz < 160.0 ? 0.9982 : (hz < 350.0 ? 0.9974 : 0.9966));
 
-        // Subtle warm damping weight (heavier low-pass on each vibration cycle = organic acoustic decay).
-        double sideWeight = palmMute ? 0.32 : 0.22;
+        // Symmetric 3-tap warm damping (heavier low-pass on each vibration cycle = organic acoustic decay).
+        double sideWeight = palmMute ? 0.26 : 0.15;
         double centerWeight = 1.0 - 2.0 * sideWeight;
 
-        int idx = 0;
+        int writeIdx = intDelay + 1;
         double apIn = 0.0;
         double apOut = 0.0;
-        int attack = Math.Max(24, (int)(sr * (legato ? 0.012 : 0.0045))); // Smooth 4.5 ms attack (no harsh click!)
-        int release = Math.Min(len / 3, (int)(sr * 0.045));
+        int attack = Math.Max(16, (int)(sr * (legato ? 0.004 : 0.002))); // Crisp yet smooth 2 ms pick attack
+        int release = Math.Min(len / 3, (int)(sr * 0.030));
 
         for (int i = 0; i < len; i++)
         {
-            int prev = (idx - 1 + intDelay) % intDelay;
-            int next = (idx + 1) % intDelay;
+            int idxPrev = writeIdx - intDelay - 1;
+            if (idxPrev < 0) idxPrev += bufLen;
+            int idxCenter = idxPrev + 1;
+            if (idxCenter >= bufLen) idxCenter -= bufLen;
+            int idxNext = idxCenter + 1;
+            if (idxNext >= bufLen) idxNext -= bufLen;
 
-            double filtered = (sideWeight * delay[prev] + centerWeight * delay[idx] + sideWeight * delay[next]) * decay;
+            double filtered = (sideWeight * delay[idxPrev] + centerWeight * delay[idxCenter] + sideWeight * delay[idxNext]) * decay;
             double y = apC * filtered + apIn - apC * apOut;
             apIn = filtered;
             apOut = y;
 
-            delay[idx] = (float)y;
-            idx = next;
+            delay[writeIdx] = (float)y;
+            writeIdx++;
+            if (writeIdx >= bufLen) writeIdx = 0;
 
             float env = 1f;
             if (i < attack)
@@ -201,10 +216,10 @@ public static class DemoGuitarSynth
     private static void ApplyMagneticPickupFilter(Span<float> buffer, int sampleRate)
     {
         var hpf = MakeHighPass(sampleRate, 65.0, 0.707);
-        var warmth = MakePeaking(sampleRate, 190.0, 1.1, 2.5);
-        var pickupPeak = MakePeaking(sampleRate, 2200.0, 1.3, 1.8);
-        var lpf1 = MakeLowPass(sampleRate, 3800.0, 0.75);
-        var lpf2 = MakeLowPass(sampleRate, 4800.0, 0.707);
+        var warmth = MakePeaking(sampleRate, 190.0, 1.1, 2.2);
+        var pickupPeak = MakePeaking(sampleRate, 2400.0, 1.2, 2.0);
+        var lpf1 = MakeLowPass(sampleRate, 4400.0, 0.72);
+        var lpf2 = MakeLowPass(sampleRate, 5400.0, 0.707);
 
         for (int i = 0; i < buffer.Length; i++)
         {

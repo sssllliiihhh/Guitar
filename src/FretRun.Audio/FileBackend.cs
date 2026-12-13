@@ -26,6 +26,8 @@ public sealed class FileBackend : IAudioBackend
     private WasapiOut? _speakerOut;
     private volatile bool _isRunning;
     private volatile bool _isPaused;
+    private long _currentPos;
+    private long _pendingSeekSample = -1;
 
     // Pre-allocated stereo output ring for Demo Mode speaker playback
     private readonly float[] _outRing = new float[65536];
@@ -51,6 +53,7 @@ public sealed class FileBackend : IAudioBackend
     public int SampleRate => _sampleRate;
     public double ReportedLatencyMs => (_chunkSize * 1000.0) / _sampleRate;
     public bool IsRunning => _isRunning;
+    public bool IsRealTime => _realTimePacing;
 
     public bool IsPaused
     {
@@ -111,6 +114,13 @@ public sealed class FileBackend : IAudioBackend
         _thread.Start();
     }
 
+    public void SeekSeconds(double seconds)
+    {
+        long target = Math.Clamp((long)Math.Round(seconds * _sampleRate), 0, Math.Max(0, _inputSamples.Length - 1));
+        Interlocked.Exchange(ref _pendingSeekSample, target);
+        Volatile.Write(ref _outRead, Volatile.Read(ref _outWrite));
+    }
+
     /// <summary>
     /// Synchronously pumps the entire input buffer through the processor as fast as possible.
     /// Ideal for deterministic E2E tests.
@@ -160,14 +170,32 @@ public sealed class FileBackend : IAudioBackend
         float[] inChunk = new float[_chunkSize];
         float[] outChunk = new float[_chunkSize * 2]; // stereo interleaved output
         long pos = 0;
+        long initialSeek = Interlocked.Exchange(ref _pendingSeekSample, -1);
+        if (initialSeek > 0)
+        {
+            pos = Math.Clamp(initialSeek, 0, Math.Max(0, _inputSamples.Length - 1));
+        }
+
+        Interlocked.Exchange(ref _currentPos, pos);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         try
         {
             long pausedAccumMs = 0;
+            double syncAnchorAudioSec = pos / (double)_sampleRate;
+            double syncAnchorWallMs = 0.0;
+
             while (!token.IsCancellationRequested && pos < _inputSamples.Length)
             {
+                long seekTo = Interlocked.Exchange(ref _pendingSeekSample, -1);
+                if (seekTo >= 0)
+                {
+                    pos = Math.Clamp(seekTo, 0, Math.Max(0, _inputSamples.Length - 1));
+                    syncAnchorAudioSec = pos / (double)_sampleRate;
+                    syncAnchorWallMs = sw.ElapsedMilliseconds - pausedAccumMs;
+                }
+
                 if (_isPaused)
                 {
                     long pauseStart = sw.ElapsedMilliseconds;
@@ -186,6 +214,7 @@ public sealed class FileBackend : IAudioBackend
                 outChunk.AsSpan().Clear();
                 processor.Process(inChunk, outChunk, pos);
                 pos += _chunkSize;
+                Interlocked.Exchange(ref _currentPos, pos);
 
                 if (_speakerOut is not null && !_isPaused)
                 {
@@ -194,9 +223,9 @@ public sealed class FileBackend : IAudioBackend
 
                 if (realTime)
                 {
-                    double targetSec = pos / (double)_sampleRate;
-                    double elapsedActiveSec = (sw.ElapsedMilliseconds - pausedAccumMs) / 1000.0;
-                    double remainingMs = (targetSec - elapsedActiveSec) * 1000.0;
+                    double targetDeltaSec = (pos / (double)_sampleRate) - syncAnchorAudioSec;
+                    double elapsedDeltaSec = ((sw.ElapsedMilliseconds - pausedAccumMs) - syncAnchorWallMs) / 1000.0;
+                    double remainingMs = (targetDeltaSec - elapsedDeltaSec) * 1000.0;
                     if (remainingMs > 2.0)
                     {
                         Thread.Sleep((int)(remainingMs - 1.0));

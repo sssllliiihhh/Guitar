@@ -4,6 +4,7 @@ using FretRun.Audio;
 using FretRun.Core;
 using FretRun.Engine;
 using FretRun.Import;
+using FretRun.Synth;
 using FretRun.TestKit;
 using Xunit;
 
@@ -195,5 +196,39 @@ public sealed class EngineE2ETests
 
         player.Stop();
         Assert.False(player.IsPlaying);
+    }
+
+    [Theory]
+    [InlineData("OdeToJoy")]
+    [InlineData("BasicChords")]
+    [InlineData("PowerChords")]
+    [InlineData("OpenStrings")]
+    [InlineData("BluesScale")]
+    public void E2E_DemoGuitarSynth_HitsNotesAndChordsWithHighAccuracy(string fixture)
+    {
+        string tex = fixture switch
+        {
+            "OdeToJoy" => AlphaTexFixtures.OdeToJoy,
+            "BasicChords" => AlphaTexFixtures.BasicChordsProgression,
+            "OpenStrings" => AlphaTexFixtures.OpenStringsWarmup,
+            "BluesScale" => AlphaTexFixtures.PentatonicRun,
+            _ => AlphaTexFixtures.PowerChordsRiff
+        };
+
+        var song = TabImporter.LoadFromAlphaTex(tex, generateBackingMidi: false);
+        float[] demoBuf = DemoGuitarSynth.RenderDemoPerformance(song, SampleRate, speed: 1.0);
+
+        using var backend = new FileBackend(demoBuf, SampleRate, realTimePacing: false);
+        var sessionCfg = new SessionConfig(
+            new AudioConfig(AudioBackendType.File, SampleRate: SampleRate),
+            new JudgeOptions(),
+            MetronomeEnabled: false,
+            BackingEnabled: false);
+
+        using var session = new GameSession(song, sessionCfg, backend);
+        var result = session.RunOfflineToCompletion(backend);
+
+        Assert.True(result.AccuracyPercent >= 95.0,
+            $"DemoGuitarSynth ({fixture}) expected >= 95% accuracy, got {result.AccuracyPercent:F1}% (P={result.PerfectCount}, G={result.GoodCount}, Ok={result.OkCount}, M={result.MissCount}, W={result.WrongNoteCount})");
     }
 }

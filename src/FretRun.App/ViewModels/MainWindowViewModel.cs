@@ -650,17 +650,41 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public string PauseButtonText => IsPaused ? "▶ Продолжить (Space)" : "⏸ Пауза (Space)";
     public string InputMuteButtonText => IsInputMuted ? "🔇 Микрофон: ВЫКЛ" : "🎤 Микрофон: ВКЛ";
+    public string LoopButtonText => RiffRepeaterEnabled ? "🔁 Луп: ВКЛ" : "🔁 Луп";
+
+    private bool _suppressSectionSeek;
 
     public Song? CurrentSong { get; private set; }
     public GameSession? ActiveSession => _session;
 
     public event Action<Song, IReadOnlyList<ChartEvent>>? SongLoadedForHighway;
     public event Action<JudgeEvent>? JudgeEventReceived;
+    public event Action<double>? HighwaySeeked;
     public event Action<GameSession>? SessionStarted;
     public event Action? SessionStopped;
 
     partial void OnPlaybackSpeedChanged(double value) => _session?.SetSpeed(value);
     partial void OnIsPausedChanged(bool value) => OnPropertyChanged(nameof(PauseButtonText));
+    partial void OnRiffRepeaterEnabledChanged(bool value) => OnPropertyChanged(nameof(LoopButtonText));
+
+    partial void OnSelectedSectionChanged(Section? value)
+    {
+        if (_suppressSectionSeek || value is null || _session is null || !_session.IsRunning)
+        {
+            return;
+        }
+
+        if (RiffRepeaterEnabled)
+        {
+            // Restart Riff Repeater loop cleanly on the newly chosen section.
+            RestartSong();
+            return;
+        }
+
+        _session.SeekToSeconds(value.StartSec);
+        HighwaySeeked?.Invoke(value.StartSec);
+        StatusMessage = $"Переход к секции: «{value.Name}» ({FormatMinSec(value.StartSec)})";
+    }
     partial void OnIsInputMutedChanged(bool value)
     {
         _session?.SetInputMuted(value);
@@ -1005,15 +1029,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var tonePreset = _library.GetPresetForSong(SelectedSong.Id, song.RecommendedPresetId);
             ApplyTonePresetToControls(tonePreset);
 
-            CurrentSongSections.Clear();
-            foreach (var sec in song.Sections)
+            _suppressSectionSeek = true;
+            try
             {
-                CurrentSongSections.Add(sec);
-            }
+                CurrentSongSections.Clear();
+                foreach (var sec in song.Sections)
+                {
+                    CurrentSongSections.Add(sec);
+                }
 
-            SelectedSection = repeater is { Enabled: true }
-                ? song.Sections.FirstOrDefault(s => Math.Abs(s.StartSec - repeater.LoopStartSec) < 0.1) ?? song.Sections.FirstOrDefault()
-                : song.Sections.FirstOrDefault();
+                SelectedSection = repeater is { Enabled: true }
+                    ? song.Sections.FirstOrDefault(s => Math.Abs(s.StartSec - repeater.LoopStartSec) < 0.1) ?? song.Sections.FirstOrDefault()
+                    : song.Sections.FirstOrDefault();
+            }
+            finally
+            {
+                _suppressSectionSeek = false;
+            }
 
             PlayingTitle = song.Title;
             PlayingArtist = $"{song.Artist} • {song.Tuning.Name} • 🎛 {tonePreset.Name}";
@@ -1032,7 +1064,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             IAudioBackend backend;
             if (demoMode)
             {
-                float[] demoBuf = DemoGuitarSynth.RenderDemoPerformance(song, SampleRate, PlaybackSpeed);
+                var demoEvents = DifficultyGenerator.GenerateLevel(song, SelectedDifficultyLevel);
+                float[] demoBuf = DemoGuitarSynth.RenderDemoPerformance(song, SampleRate, PlaybackSpeed, demoEvents);
                 // Enable real speaker playback in Demo Mode so the user hears the amp + pedals + cab IR!
                 backend = new FileBackend(demoBuf, SampleRate, realTimePacing: true, enableSpeakerOutput: true);
             }
@@ -1041,7 +1074,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 backend = AudioBackendFactory.Create(SelectedAudioBackend);
             }
 
-            var judgeOpt = _settings.ToJudgeOptions() with { WaitMode = UseWaitMode };
+            // Demo Mode uses a virtual zero-latency audio file, so do not apply real-interface hardware latency compensation.
+            var judgeOpt = _settings.ToJudgeOptions() with
+            {
+                WaitMode = UseWaitMode,
+                InputLatencyOffsetMs = demoMode ? 0.0 : _settings.InputLatencyOffsetMs
+            };
             var sessionCfg = new SessionConfig(
                 _settings.ToAudioConfig(),
                 judgeOpt,
@@ -1057,6 +1095,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 GuitarMonitoringEnabled: GuitarMonitoringEnabled,
                 GuitarMonitorVolume: GuitarMonitorVolume,
                 TonePreset: tonePreset);
+
+            if (demoMode)
+            {
+                // Never start Demo Mode muted from a previous Live session.
+                IsInputMuted = false;
+            }
 
             _activeBackend = backend;
             _session = new GameSession(song, sessionCfg, backend);
