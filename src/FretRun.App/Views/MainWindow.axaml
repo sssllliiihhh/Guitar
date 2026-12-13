@@ -62,32 +62,48 @@
           </Button>
         </StackPanel>
 
-        <!-- Song List -->
-        <Border Grid.Row="1" Grid.Column="0" Classes="card" Margin="0,0,14,0">
-          <DockPanel>
-            <TextBlock DockPanel.Dock="Top" Text="Библиотека песен (поддерживается Drag &amp; Drop файлов)" FontWeight="SemiBold" Foreground="#94A3B8" Margin="0,0,0,10" />
-            <ListBox ItemsSource="{Binding Songs}" SelectedItem="{Binding SelectedSong}" Background="Transparent">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="svc:LibrarySongEntry">
-                  <Grid ColumnDefinitions="*,Auto,Auto" Margin="4,6">
-                    <StackPanel Grid.Column="0" Spacing="2">
-                      <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" />
-                      <TextBlock Text="{Binding Artist}" FontSize="12" Foreground="#94A3B8" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" HorizontalAlignment="Right">
-                      <TextBlock Text="{Binding TuningName}" FontSize="12" Foreground="#38BDF8" HorizontalAlignment="Right" />
-                      <TextBlock Text="{Binding SourceFormat}" FontSize="11" Foreground="#64748B" HorizontalAlignment="Right" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Width="90" HorizontalAlignment="Right">
-                      <TextBlock Text="{Binding BestScore, StringFormat='{}{0} pts'}" FontSize="13" FontWeight="Bold" Foreground="#22C55E" HorizontalAlignment="Right" />
-                      <TextBlock Text="{Binding BestAccuracy, StringFormat='{}{0:F0}%'}" FontSize="11" Foreground="#CBD5E1" HorizontalAlignment="Right" />
-                    </StackPanel>
-                  </Grid>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-          </DockPanel>
-        </Border>
+        <!-- Song List + Bottom Song Preview Bar -->
+        <Grid Grid.Row="1" Grid.Column="0" RowDefinitions="*,Auto" Margin="0,0,14,0">
+          <Border Grid.Row="0" Classes="card">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Top" Text="Библиотека песен (поддерживается Drag &amp; Drop файлов и папок)" FontWeight="SemiBold" Foreground="#94A3B8" Margin="0,0,0,10" />
+              <ListBox ItemsSource="{Binding Songs}" SelectedItem="{Binding SelectedSong}" Background="Transparent">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="svc:LibrarySongEntry">
+                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="4,6">
+                      <StackPanel Grid.Column="0" Spacing="2">
+                        <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" />
+                        <TextBlock Text="{Binding Artist}" FontSize="12" Foreground="#94A3B8" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding TuningName}" FontSize="12" Foreground="#38BDF8" HorizontalAlignment="Right" />
+                        <TextBlock Text="{Binding SourceFormat}" FontSize="11" Foreground="#64748B" HorizontalAlignment="Right" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" VerticalAlignment="Center" Width="90" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding BestScore, StringFormat='{}{0} pts'}" FontSize="13" FontWeight="Bold" Foreground="#22C55E" HorizontalAlignment="Right" />
+                        <TextBlock Text="{Binding BestAccuracy, StringFormat='{}{0:F0}%'}" FontSize="11" Foreground="#CBD5E1" HorizontalAlignment="Right" />
+                      </StackPanel>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
+
+          <!-- Song Preview Audio Player Bar -->
+          <Border Grid.Row="1" Classes="card" Padding="12,10" Margin="0,12,0,0" Background="#0F172A">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
+              <Button Grid.Column="0" Classes="primary" Content="{Binding PreviewButtonText}" Command="{Binding ToggleSongPreviewCommand}" />
+              <Button Grid.Column="1" Content="■" Command="{Binding StopSongPreviewCommand}" ToolTip.Tip="Остановить прослушивание" />
+              <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
+                <Slider Minimum="0" Maximum="{Binding PreviewDurationSec}" Value="{Binding PreviewPositionSec}" />
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding PreviewVuLevel}" Height="4" CornerRadius="2" Foreground="#22C55E" />
+              </StackPanel>
+              <TextBlock Grid.Column="3" Text="{Binding PreviewTimeText}" VerticalAlignment="Center" FontSize="12" Foreground="#CBD5E1" Width="76" TextAlignment="Right" />
+              <CheckBox Grid.Column="4" Content="🔁" IsChecked="{Binding PreviewLoopEnabled}" VerticalAlignment="Center" ToolTip.Tip="Зациклить прослушивание" />
+            </Grid>
+          </Border>
+        </Grid>
 
         <!-- Selected Song Launch Panel -->
         <Border Grid.Row="1" Grid.Column="1" Classes="card" Padding="14">
@@ -205,166 +221,236 @@
         </Border>
       </Grid>
 
-      <!-- 3. TONE STUDIO SCREEN (AMP + PEDALS + CABINET IR + FX) -->
+      <!-- 3. AMPLITUBE-STYLE TONE STUDIO SCREEN -->
       <ScrollViewer IsVisible="{Binding IsToneStudioVisible}">
-        <StackPanel Spacing="14">
-          <!-- Header & Song Preset Bar -->
-          <Border Classes="card">
-            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="10">
-              <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
-                <TextBlock Text="Тон-студия: педали, усилители и кабинеты" FontSize="22" FontWeight="Bold" Foreground="#F8FAFC" />
-                <TextBlock Text="{Binding ToneStudioSongHeader}" FontSize="14" Foreground="#38BDF8" />
-                <TextBlock Text="{Binding SelectedFactoryPreset.Description}" FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap" />
+        <StackPanel Spacing="12">
+          <!-- Top Studio Bar: Preset, Song Audition Player, Live Jam, Save -->
+          <Border Background="#0F172A" BorderBrush="#334155" BorderThickness="1" CornerRadius="10" Padding="14,10">
+            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="10">
+              <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock Text="AMPLITUBE RIG" FontSize="18" FontWeight="Black" Foreground="#F59E0B" VerticalAlignment="Center" />
+                <TextBlock Text="|" Foreground="#334155" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding ToneStudioSongHeader}" FontSize="14" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Center" />
               </StackPanel>
 
-              <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
-                <Button Classes="accent" Content="🎸 Живой звук (Джем)" Command="{Binding ToggleLiveJamMonitorCommand}" />
-                <Button Classes="primary" Content="💾 Сохранить для песни" Command="{Binding SaveToneForSelectedSongCommand}" />
+              <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <Button Classes="primary" Content="{Binding PreviewButtonText}" Command="{Binding ToggleSongPreviewCommand}" />
+                <Button Content="■" Command="{Binding StopSongPreviewCommand}" />
+                <Button Classes="accent" Content="🎸 Живой джем" Command="{Binding ToggleLiveJamMonitorCommand}" />
+                <Button Content="💾 Сохранить" Command="{Binding SaveToneForSelectedSongCommand}" />
               </StackPanel>
 
               <WrapPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock Text="Пресет:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#CBD5E1" />
-                <ComboBox ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" Width="225" Margin="0,0,8,0">
+                <TextBlock Text="Пресет:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#94A3B8" />
+                <ComboBox ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" Width="245" Margin="0,0,8,0">
                   <ComboBox.ItemTemplate>
                     <DataTemplate x:DataType="core:GuitarTonePreset">
                       <TextBlock Text="{Binding Name}" />
                     </DataTemplate>
                   </ComboBox.ItemTemplate>
                 </ComboBox>
-                <Button Content="✨ Автоподбор" Command="{Binding AutoMatchToneForSelectedSongCommand}" Margin="0,0,12,0" />
+                <Button Content="✨ Автоподбор" Command="{Binding AutoMatchToneForSelectedSongCommand}" Margin="0,0,14,0" />
                 <CheckBox Content="🔊 В колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="0,0,12,0" />
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                  <TextBlock Text="Громкость:" VerticalAlignment="Center" Foreground="#94A3B8" />
-                  <Slider Minimum="0" Maximum="1.4" Value="{Binding GuitarMonitorVolume}" Width="110" VerticalAlignment="Center" />
-                </StackPanel>
+                <TextBlock Text="Мастер:" VerticalAlignment="Center" Foreground="#94A3B8" Margin="0,0,6,0" />
+                <Slider Minimum="0" Maximum="1.4" Value="{Binding GuitarMonitorVolume}" Width="105" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <TextBlock Text="{Binding PreviewTimeText}" VerticalAlignment="Center" FontSize="12" Foreground="#94A3B8" />
               </WrapPanel>
             </Grid>
           </Border>
 
-          <!-- Signal Chain Rack (2x2 Grid) -->
-          <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="14" RowSpacing="14">
-            <!-- Block 1: Gate, Compressor & Drive Pedals -->
-            <Border Grid.Row="0" Grid.Column="0" Classes="card">
+          <!-- Signal Chain Flow Strip (AmpliTube-style routing bar) -->
+          <Border Background="#090D16" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10,7">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+              <Border Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="{Binding GateLedHex}" VerticalAlignment="Center" />
+                  <TextBlock Text="GATE" FontSize="11" FontWeight="Bold" Foreground="#CBD5E1" />
+                </StackPanel>
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="{Binding CompLedHex}" VerticalAlignment="Center" />
+                  <TextBlock Text="COMP" FontSize="11" FontWeight="Bold" Foreground="#CBD5E1" />
+                </StackPanel>
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="{Binding DriveLedHex}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding SelectedPedal}" FontSize="11" FontWeight="Bold" Foreground="#4ADE80" />
+                </StackPanel>
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#1C1917" BorderBrush="#D97706" BorderThickness="1" CornerRadius="6" Padding="10,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="#F59E0B" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding SelectedAmp}" FontSize="11" FontWeight="Black" Foreground="#FBBF24" />
+                </StackPanel>
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#111827" BorderBrush="#0284C7" BorderThickness="1" CornerRadius="6" Padding="10,4">
+                <TextBlock Text="{Binding SelectedCabinet}" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" />
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="{Binding ModLedHex}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding SelectedModulation}" FontSize="11" FontWeight="Bold" Foreground="#C084FC" />
+                </StackPanel>
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="{Binding DelayLedHex}" VerticalAlignment="Center" />
+                  <TextBlock Text="DELAY" FontSize="11" FontWeight="Bold" Foreground="#F59E0B" />
+                </StackPanel>
+              </Border>
+              <TextBlock Text="→" Foreground="#475569" VerticalAlignment="Center" />
+              <Border Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <Ellipse Width="8" Height="8" Fill="{Binding ReverbLedHex}" VerticalAlignment="Center" />
+                  <TextBlock Text="REVERB" FontSize="11" FontWeight="Bold" Foreground="#2DD4BF" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Border>
+
+          <!-- AMP HEAD + CABINET RIG (Hero Row) -->
+          <Grid ColumnDefinitions="*,270" ColumnSpacing="14">
+            <!-- Realistic Amp Head Chassis -->
+            <Border Grid.Column="0" Background="#121318" BorderBrush="#3F3F46" BorderThickness="2" CornerRadius="12" Padding="14">
               <StackPanel Spacing="10">
-                <TextBlock Text="1. Педали (Gate → Comp → Drive/Fuzz)" FontSize="16" FontWeight="Bold" Foreground="#F59E0B" />
+                <!-- Amp Top Vent / Nameplate -->
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Ellipse Width="14" Height="14" Fill="#EF4444" Stroke="#FCA5A5" StrokeThickness="2" />
+                    <TextBlock Text="{Binding AmpHeadTitle}" FontSize="15" FontWeight="Black" Foreground="{Binding AmpFaceplateAccentHex}" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <ComboBox Grid.Column="2" ItemsSource="{Binding AvailableAmps}" SelectedItem="{Binding SelectedAmp}" Width="195" />
+                </Grid>
 
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <CheckBox Content="Noise Gate" IsChecked="{Binding GateEnabled}" Width="120" />
-                  <Slider Minimum="-70" Maximum="-25" Value="{Binding GateThresholdDb}" Width="160" VerticalAlignment="Center" />
-                  <TextBlock Text="{Binding GateThresholdDb, StringFormat='{}{0:F0} dB'}" VerticalAlignment="Center" Foreground="#94A3B8" />
-                </StackPanel>
+                <!-- Metallic Amp Faceplate with 6 Rotary Knobs -->
+                <Border Background="{Binding AmpFaceplateBgHex}" BorderBrush="{Binding AmpFaceplateAccentHex}" BorderThickness="1" CornerRadius="8" Padding="12,10">
+                  <UniformGrid Columns="6">
+                    <ctrl:RotaryKnob Label="GAIN" Value="{Binding AmpGain}" Minimum="0" Maximum="1" DefaultValue="0.4" ValueFormat="10" AccentHex="{Binding AmpFaceplateAccentHex}" />
+                    <ctrl:RotaryKnob Label="BASS" Value="{Binding AmpBass}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" AccentHex="{Binding AmpFaceplateAccentHex}" />
+                    <ctrl:RotaryKnob Label="MID" Value="{Binding AmpMid}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" AccentHex="{Binding AmpFaceplateAccentHex}" />
+                    <ctrl:RotaryKnob Label="TREBLE" Value="{Binding AmpTreble}" Minimum="0" Maximum="1" DefaultValue="0.55" ValueFormat="10" AccentHex="{Binding AmpFaceplateAccentHex}" />
+                    <ctrl:RotaryKnob Label="PRESENCE" Value="{Binding AmpPresence}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" AccentHex="{Binding AmpFaceplateAccentHex}" />
+                    <ctrl:RotaryKnob Label="OUTPUT" Value="{Binding ToneOutputGain}" Minimum="0.2" Maximum="1.4" DefaultValue="0.85" ValueFormat="10" AccentHex="{Binding AmpFaceplateAccentHex}" />
+                  </UniformGrid>
+                </Border>
 
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <CheckBox Content="Compressor" IsChecked="{Binding CompEnabled}" Width="120" />
-                  <Slider Minimum="0" Maximum="1" Value="{Binding CompAmount}" Width="160" VerticalAlignment="Center" />
-                  <TextBlock Text="{Binding CompAmount, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" Foreground="#94A3B8" />
-                </StackPanel>
-
-                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
-                  <TextBlock Text="Педаль перегруза:" VerticalAlignment="Center" Width="135" />
-                  <ComboBox ItemsSource="{Binding AvailablePedals}" SelectedItem="{Binding SelectedPedal}" Width="210" />
-                </StackPanel>
-
-                <Grid ColumnDefinitions="90,*,50" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
-                  <TextBlock Grid.Row="0" Grid.Column="0" Text="Drive:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding PedalDrive}" />
-                  <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding PedalDrive, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-
-                  <TextBlock Grid.Row="1" Grid.Column="0" Text="Tone:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding PedalTone}" />
-                  <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding PedalTone, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-
-                  <TextBlock Grid.Row="2" Grid.Column="0" Text="Level:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="2" Grid.Column="1" Minimum="0.1" Maximum="1.4" Value="{Binding PedalLevel}" />
-                  <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding PedalLevel, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                <!-- VU Output Meter -->
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                  <TextBlock Grid.Column="0" Text="OUT VU" FontSize="10" FontWeight="Bold" Foreground="#64748B" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding PreviewVuLevel}" Height="7" CornerRadius="3" Foreground="#22C55E" />
+                  <TextBlock Grid.Column="2" Text="{Binding SelectedFactoryPreset.Category}" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" />
                 </Grid>
               </StackPanel>
             </Border>
 
-            <!-- Block 2: Amp Head -->
-            <Border Grid.Row="0" Grid.Column="1" Classes="card">
-              <StackPanel Spacing="10">
-                <TextBlock Text="2. Усилитель (Amp Head &amp; EQ)" FontSize="16" FontWeight="Bold" Foreground="#EF4444" />
-
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <TextBlock Text="Модель усилителя:" VerticalAlignment="Center" Width="135" />
-                  <ComboBox ItemsSource="{Binding AvailableAmps}" SelectedItem="{Binding SelectedAmp}" Width="210" />
-                </StackPanel>
-
-                <Grid ColumnDefinitions="90,*,50" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
-                  <TextBlock Grid.Row="0" Grid.Column="0" Text="Gain:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding AmpGain}" />
-                  <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding AmpGain, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-
-                  <TextBlock Grid.Row="1" Grid.Column="0" Text="Bass:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding AmpBass}" />
-                  <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding AmpBass, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-
-                  <TextBlock Grid.Row="2" Grid.Column="0" Text="Mid:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding AmpMid}" />
-                  <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding AmpMid, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-
-                  <TextBlock Grid.Row="3" Grid.Column="0" Text="Treble:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding AmpTreble}" />
-                  <TextBlock Grid.Row="3" Grid.Column="2" Text="{Binding AmpTreble, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-
-                  <TextBlock Grid.Row="4" Grid.Column="0" Text="Presence:" VerticalAlignment="Center" />
-                  <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding AmpPresence}" />
-                  <TextBlock Grid.Row="4" Grid.Column="2" Text="{Binding AmpPresence, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                </Grid>
-              </StackPanel>
-            </Border>
-
-            <!-- Block 3: Cabinet Simulator -->
-            <Border Grid.Row="1" Grid.Column="0" Classes="card">
-              <StackPanel Spacing="10">
-                <TextBlock Text="3. Кабинет (Speaker &amp; IR Simulator)" FontSize="16" FontWeight="Bold" Foreground="#38BDF8" />
-
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <TextBlock Text="Кабинет:" VerticalAlignment="Center" Width="110" />
-                  <ComboBox ItemsSource="{Binding AvailableCabinets}" SelectedItem="{Binding SelectedCabinet}" Width="240" />
-                </StackPanel>
-
-                <TextBlock Text="Моделирование резонанса корпуса, АЧХ динамика и среза ВЧ-песка (FIR IR + фильтры)." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap" />
-
-                <Grid ColumnDefinitions="110,*,50" Margin="0,6,0,0">
-                  <TextBlock Grid.Column="0" Text="Мастер-выход:" VerticalAlignment="Center" />
-                  <Slider Grid.Column="1" Minimum="0.2" Maximum="1.4" Value="{Binding ToneOutputGain}" />
-                  <TextBlock Grid.Column="2" Text="{Binding ToneOutputGain, StringFormat='{}{0:P0}'}" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                </Grid>
-              </StackPanel>
-            </Border>
-
-            <!-- Block 4: Modulation, Delay & Reverb -->
-            <Border Grid.Row="1" Grid.Column="1" Classes="card">
-              <StackPanel Spacing="10">
-                <TextBlock Text="4. Пространство (Chorus / Phaser → Delay → Reverb)" FontSize="16" FontWeight="Bold" Foreground="#A855F7" />
-
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <TextBlock Text="Модуляция:" VerticalAlignment="Center" Width="105" />
-                  <ComboBox ItemsSource="{Binding AvailableModulations}" SelectedItem="{Binding SelectedModulation}" Width="140" />
-                  <TextBlock Text="Mix:" VerticalAlignment="Center" />
-                  <Slider Minimum="0" Maximum="0.8" Value="{Binding ModMix}" Width="100" VerticalAlignment="Center" />
-                </StackPanel>
-
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <CheckBox Content="Delay" IsChecked="{Binding DelayEnabled}" Width="90" />
-                  <Slider Minimum="80" Maximum="750" Value="{Binding DelayTimeMs}" Width="110" VerticalAlignment="Center" />
-                  <TextBlock Text="{Binding DelayTimeMs, StringFormat='{}{0:F0}ms'}" VerticalAlignment="Center" Width="50" />
-                  <TextBlock Text="Mix:" VerticalAlignment="Center" />
-                  <Slider Minimum="0" Maximum="0.6" Value="{Binding DelayMix}" Width="80" VerticalAlignment="Center" />
-                </StackPanel>
-
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                  <CheckBox Content="Reverb" IsChecked="{Binding ReverbEnabled}" Width="90" />
-                  <Slider Minimum="0.1" Maximum="0.95" Value="{Binding ReverbRoomSize}" Width="110" VerticalAlignment="Center" />
-                  <TextBlock Text="Room" VerticalAlignment="Center" Width="50" Foreground="#94A3B8" />
-                  <TextBlock Text="Mix:" VerticalAlignment="Center" />
-                  <Slider Minimum="0" Maximum="0.7" Value="{Binding ReverbMix}" Width="80" VerticalAlignment="Center" />
-                </StackPanel>
-              </StackPanel>
+            <!-- Speaker Cabinet Simulator with Visual Grille -->
+            <Border Grid.Column="1" Background="#111827" BorderBrush="#334155" BorderThickness="1" CornerRadius="12" Padding="10">
+              <Grid RowDefinitions="Auto,*">
+                <ComboBox Grid.Row="0" ItemsSource="{Binding AvailableCabinets}" SelectedItem="{Binding SelectedCabinet}" HorizontalAlignment="Stretch" Margin="0,0,0,8" />
+                <ctrl:CabinetGrilleControl Grid.Row="1" Cabinet="{Binding SelectedCabinet}" Height="158" />
+              </Grid>
             </Border>
           </Grid>
+
+          <!-- STOMPBOX PEDALBOARD (5 Visual Metal Pedals with Rotary Knobs & Footswitches) -->
+          <Border Background="#090D16" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="12" Padding="12">
+            <StackPanel Spacing="8">
+              <TextBlock Text="ПЕДАЛБОРД (крутите ручки перетаскиванием мыши вверх/вниз или колёсиком)" FontSize="11" FontWeight="Bold" Foreground="#64748B" />
+
+              <UniformGrid Columns="5">
+                <!-- Pedal 1: Noise Gate & Comp -->
+                <Border Background="#18181B" BorderBrush="#3F3F46" BorderThickness="2" CornerRadius="10" Padding="8" Margin="0,0,8,0">
+                  <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="6">
+                      <Ellipse Width="9" Height="9" Fill="{Binding GateLedHex}" VerticalAlignment="Center" />
+                      <TextBlock Text="GATE / COMP" FontSize="11" FontWeight="Black" Foreground="#E2E8F0" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="2">
+                      <ctrl:RotaryKnob Label="THRESH" Value="{Binding GateThresholdDb}" Minimum="-70" Maximum="-25" DefaultValue="-52" ValueFormat="dB" AccentHex="#EF4444" />
+                      <ctrl:RotaryKnob Label="COMP" Value="{Binding CompAmount}" Minimum="0" Maximum="1" DefaultValue="0.35" ValueFormat="P0" AccentHex="#38BDF8" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="6">
+                      <Button Content="GATE" Command="{Binding ToggleGateCommand}" FontSize="10" Padding="8,4" />
+                      <Button Content="COMP" Command="{Binding ToggleCompCommand}" FontSize="10" Padding="8,4" />
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <!-- Pedal 2: Drive / Overdrive / Distortion / Fuzz Stompbox -->
+                <Border Background="{Binding DrivePedalBgHex}" BorderBrush="{Binding DrivePedalAccentHex}" BorderThickness="2" CornerRadius="10" Padding="8" Margin="0,0,8,0">
+                  <StackPanel Spacing="4" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="5">
+                      <Ellipse Width="9" Height="9" Fill="{Binding DriveLedHex}" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding DrivePedalTitle}" FontSize="10" FontWeight="Black" Foreground="White" />
+                    </StackPanel>
+                    <ComboBox ItemsSource="{Binding AvailablePedals}" SelectedItem="{Binding SelectedPedal}" HorizontalAlignment="Stretch" FontSize="11" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                      <ctrl:RotaryKnob Label="DRIVE" Value="{Binding PedalDrive}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" AccentHex="{Binding DrivePedalAccentHex}" Width="60" />
+                      <ctrl:RotaryKnob Label="TONE" Value="{Binding PedalTone}" Minimum="0" Maximum="1" DefaultValue="0.55" ValueFormat="10" AccentHex="{Binding DrivePedalAccentHex}" Width="60" />
+                      <ctrl:RotaryKnob Label="LVL" Value="{Binding PedalLevel}" Minimum="0.1" Maximum="1.4" DefaultValue="0.75" ValueFormat="10" AccentHex="{Binding DrivePedalAccentHex}" Width="60" />
+                    </StackPanel>
+                    <Button Content="● BYPASS / ON" Command="{Binding ToggleDrivePedalCommand}" HorizontalAlignment="Center" FontSize="10" Padding="10,4" />
+                  </StackPanel>
+                </Border>
+
+                <!-- Pedal 3: Modulation (Chorus / Phaser) -->
+                <Border Background="#2E1065" BorderBrush="#A855F7" BorderThickness="2" CornerRadius="10" Padding="8" Margin="0,0,8,0">
+                  <StackPanel Spacing="4" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="5">
+                      <Ellipse Width="9" Height="9" Fill="{Binding ModLedHex}" VerticalAlignment="Center" />
+                      <TextBlock Text="MODULATION" FontSize="11" FontWeight="Black" Foreground="#E9D5FF" />
+                    </StackPanel>
+                    <ComboBox ItemsSource="{Binding AvailableModulations}" SelectedItem="{Binding SelectedModulation}" HorizontalAlignment="Stretch" FontSize="11" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                      <ctrl:RotaryKnob Label="RATE" Value="{Binding ModRateHz}" Minimum="0.2" Maximum="5.0" DefaultValue="1.1" ValueFormat="Hz" AccentHex="#C084FC" Width="60" />
+                      <ctrl:RotaryKnob Label="DEPTH" Value="{Binding ModDepth}" Minimum="0" Maximum="1" DefaultValue="0.4" ValueFormat="10" AccentHex="#C084FC" Width="60" />
+                      <ctrl:RotaryKnob Label="MIX" Value="{Binding ModMix}" Minimum="0" Maximum="0.8" DefaultValue="0.25" ValueFormat="P0" AccentHex="#C084FC" Width="60" />
+                    </StackPanel>
+                    <Button Content="● BYPASS / ON" Command="{Binding ToggleModulationCommand}" HorizontalAlignment="Center" FontSize="10" Padding="10,4" />
+                  </StackPanel>
+                </Border>
+
+                <!-- Pedal 4: Analog Delay -->
+                <Border Background="#431407" BorderBrush="#F59E0B" BorderThickness="2" CornerRadius="10" Padding="8" Margin="0,0,8,0">
+                  <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="5">
+                      <Ellipse Width="9" Height="9" Fill="{Binding DelayLedHex}" VerticalAlignment="Center" />
+                      <TextBlock Text="ANALOG DELAY" FontSize="11" FontWeight="Black" Foreground="#FDE68A" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                      <ctrl:RotaryKnob Label="TIME" Value="{Binding DelayTimeMs}" Minimum="80" Maximum="750" DefaultValue="320" ValueFormat="ms" AccentHex="#F59E0B" Width="60" />
+                      <ctrl:RotaryKnob Label="FDBK" Value="{Binding DelayFeedback}" Minimum="0" Maximum="0.75" DefaultValue="0.3" ValueFormat="P0" AccentHex="#F59E0B" Width="60" />
+                      <ctrl:RotaryKnob Label="MIX" Value="{Binding DelayMix}" Minimum="0" Maximum="0.6" DefaultValue="0.2" ValueFormat="P0" AccentHex="#F59E0B" Width="60" />
+                    </StackPanel>
+                    <Button Content="● DELAY ON/OFF" Command="{Binding ToggleDelayCommand}" HorizontalAlignment="Center" FontSize="10" Padding="10,4" />
+                  </StackPanel>
+                </Border>
+
+                <!-- Pedal 5: Studio Reverb -->
+                <Border Background="#042F2E" BorderBrush="#2DD4BF" BorderThickness="2" CornerRadius="10" Padding="8">
+                  <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="5">
+                      <Ellipse Width="9" Height="9" Fill="{Binding ReverbLedHex}" VerticalAlignment="Center" />
+                      <TextBlock Text="HALL REVERB" FontSize="11" FontWeight="Black" Foreground="#99F6E4" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4">
+                      <ctrl:RotaryKnob Label="ROOM" Value="{Binding ReverbRoomSize}" Minimum="0.1" Maximum="0.95" DefaultValue="0.45" ValueFormat="10" AccentHex="#2DD4BF" />
+                      <ctrl:RotaryKnob Label="MIX" Value="{Binding ReverbMix}" Minimum="0" Maximum="0.7" DefaultValue="0.2" ValueFormat="P0" AccentHex="#2DD4BF" />
+                    </StackPanel>
+                    <Button Content="● REVERB ON/OFF" Command="{Binding ToggleReverbCommand}" HorizontalAlignment="Center" FontSize="10" Padding="10,4" />
+                  </StackPanel>
+                </Border>
+              </UniformGrid>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </ScrollViewer>
 

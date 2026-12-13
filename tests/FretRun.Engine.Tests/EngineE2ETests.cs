@@ -160,4 +160,40 @@ public sealed class EngineE2ETests
         Assert.True(session.RepeaterLoopsCompleted >= 1, $"Expected >= 1 repeater loop, got {session.RepeaterLoopsCompleted}");
         Assert.True(session.CurrentSpeed > 0.80, $"Expected speed to step up above 0.80, got {session.CurrentSpeed:F2}");
     }
+
+    [Fact]
+    public void SongPreviewPlayer_RendersLiveAmpAudio_SupportsSeekAndLivePresetSwitch()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.PowerChordsRiff, generateBackingMidi: false);
+        using var player = new SongPreviewPlayer(SampleRate);
+        player.LoadSong(song, TonePresetLibrary.ModernMetal, enableBacking: false);
+
+        Assert.True(player.DurationSec > 2.0);
+        // Simulate playback by calling RenderStereoBlock directly (headless, no hardware speaker needed).
+        player.Seek(0.2);
+        Assert.InRange(player.PositionSec, 0.19, 0.21);
+
+        // Start playback flag via Play() (safe even without speaker output; then render blocks).
+        player.Play();
+        float[] block = new float[2048 * 2];
+        double energyMetal = 0.0;
+        for (int b = 0; b < 6; b++)
+        {
+            player.RenderStereoBlock(block);
+            for (int i = 0; i < block.Length; i++)
+            {
+                energyMetal += block[i] * block[i];
+            }
+        }
+
+        Assert.True(energyMetal > 0.1, "Expected non-zero audio energy from SongPreviewPlayer.");
+
+        // Live preset switch mid-playback should not crash and continues producing finite audio.
+        player.SetPreset(TonePresetLibrary.GrungeCleanChorus);
+        player.RenderStereoBlock(block);
+        Assert.All(block, s => Assert.False(float.IsNaN(s) || float.IsInfinity(s)));
+
+        player.Stop();
+        Assert.False(player.IsPlaying);
+    }
 }

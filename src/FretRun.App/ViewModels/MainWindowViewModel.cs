@@ -49,6 +49,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly List<double> _videoOffsetsMs = [];
     private DispatcherTimer? _flashTimer;
 
+    // Song preview player (listen to any song live through the AmpliTube amp+pedals+cab!)
+    private readonly SongPreviewPlayer _previewPlayer = new(48000);
+    private DispatcherTimer? _previewTimer;
+    private bool _updatingPreviewSlider;
+
     public MainWindowViewModel() : this(null, null)
     {
     }
@@ -214,6 +219,89 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private float _reverbMix = 0.20f;
     [ObservableProperty] private float _toneOutputGain = 0.85f;
 
+    // --- AmpliTube Visual Styling Helpers (LEDs & Gear Chassis Colors) ---
+    public string GateLedHex => GateEnabled ? "#EF4444" : "#334155";
+    public string CompLedHex => CompEnabled ? "#38BDF8" : "#334155";
+    public string DriveLedHex => SelectedPedal != PedalType.None ? "#22C55E" : "#334155";
+    public string ModLedHex => SelectedModulation != ModulationType.None ? "#C084FC" : "#334155";
+    public string DelayLedHex => DelayEnabled ? "#F59E0B" : "#334155";
+    public string ReverbLedHex => ReverbEnabled ? "#2DD4BF" : "#334155";
+
+    public string DrivePedalBgHex => SelectedPedal switch
+    {
+        PedalType.TubeScreamer => "#14532D",
+        PedalType.RatDistortion => "#18181B",
+        PedalType.BigMuffFuzz => "#450A0A",
+        PedalType.CleanBoost => "#78350F",
+        _ => "#1E293B"
+    };
+
+    public string DrivePedalAccentHex => SelectedPedal switch
+    {
+        PedalType.TubeScreamer => "#4ADE80",
+        PedalType.RatDistortion => "#F87171",
+        PedalType.BigMuffFuzz => "#FB7185",
+        PedalType.CleanBoost => "#FBBF24",
+        _ => "#64748B"
+    };
+
+    public string DrivePedalTitle => SelectedPedal switch
+    {
+        PedalType.TubeScreamer => "OVERDRIVE TS-808",
+        PedalType.RatDistortion => "DISTORTION PRO-RAT",
+        PedalType.BigMuffFuzz => "BIG FUZZ SUSTAIN",
+        PedalType.CleanBoost => "CLEAN BOOST",
+        _ => "BYPASS"
+    };
+
+    public string AmpFaceplateBgHex => SelectedAmp switch
+    {
+        AmpModel.BritishCrunch => "#422006",
+        AmpModel.ModernHighGain => "#1C1917",
+        AmpModel.BluesTweed => "#713F12",
+        AmpModel.AcousticPreamp => "#2E1F14",
+        _ => "#1E293B"
+    };
+
+    public string AmpFaceplateAccentHex => SelectedAmp switch
+    {
+        AmpModel.BritishCrunch => "#FBBF24",
+        AmpModel.ModernHighGain => "#EF4444",
+        AmpModel.BluesTweed => "#FDE047",
+        AmpModel.AcousticPreamp => "#34D399",
+        _ => "#38BDF8"
+    };
+
+    public string AmpHeadTitle => SelectedAmp switch
+    {
+        AmpModel.CleanTwin => "AMERICAN TWIN CLEAN 100W",
+        AmpModel.AcousticPreamp => "STUDIO ACOUSTIC PREAMP",
+        AmpModel.BluesTweed => "VINTAGE TWEED DELUXE 40W",
+        AmpModel.BritishCrunch => "BRITISH PLEXI JCM 100W",
+        AmpModel.ModernHighGain => "RECTIFIER HIGH-GAIN 120W",
+        _ => "GUITAR AMP"
+    };
+
+    // --- Song Preview Player Properties ---
+    [ObservableProperty] private bool _isPreviewPlaying;
+    [ObservableProperty] private bool _isPreviewPaused;
+    [ObservableProperty] private bool _previewLoopEnabled = true;
+    [ObservableProperty] private double _previewPositionSec;
+    [ObservableProperty] private double _previewDurationSec = 1.0;
+    [ObservableProperty] private string _previewTimeText = "0:00 / 0:00";
+    [ObservableProperty] private string _previewButtonText = "🎧 Прослушать песню";
+    [ObservableProperty] private double _previewVuLevel;
+
+    partial void OnPreviewLoopEnabledChanged(bool value) => _previewPlayer.LoopEnabled = value;
+
+    partial void OnPreviewPositionSecChanged(double value)
+    {
+        if (!_updatingPreviewSlider && _previewPlayer.IsPlaying)
+        {
+            _previewPlayer.Seek(value);
+        }
+    }
+
     partial void OnSelectedFactoryPresetChanged(GuitarTonePreset value)
     {
         if (!_suppressToneSync && value is not null)
@@ -325,11 +413,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ToneStudioSongHeader = SelectedSong is not null
                 ? $"Пресет для песни: «{SelectedSong.Title}»"
                 : "Тон-студия (гитарный стек)";
+            NotifyAmpliTubeVisualsChanged();
         }
         finally
         {
             _suppressToneSync = false;
         }
+    }
+
+    private void NotifyAmpliTubeVisualsChanged()
+    {
+        OnPropertyChanged(nameof(GateLedHex));
+        OnPropertyChanged(nameof(CompLedHex));
+        OnPropertyChanged(nameof(DriveLedHex));
+        OnPropertyChanged(nameof(ModLedHex));
+        OnPropertyChanged(nameof(DelayLedHex));
+        OnPropertyChanged(nameof(ReverbLedHex));
+        OnPropertyChanged(nameof(DrivePedalBgHex));
+        OnPropertyChanged(nameof(DrivePedalAccentHex));
+        OnPropertyChanged(nameof(DrivePedalTitle));
+        OnPropertyChanged(nameof(AmpFaceplateBgHex));
+        OnPropertyChanged(nameof(AmpFaceplateAccentHex));
+        OnPropertyChanged(nameof(AmpHeadTitle));
     }
 
     private void PushToneToLiveEngines()
@@ -339,20 +444,141 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
+        NotifyAmpliTubeVisualsChanged();
         var preset = BuildCurrentTonePreset();
         SelectedSongPresetSummary = preset.Name;
         _session?.SetTonePreset(preset);
         _liveAmpEngine?.SetPreset(preset);
+        _previewPlayer.SetPreset(preset);
     }
 
     private void PushMonitoringToLiveEngines()
     {
         _session?.SetGuitarMonitoring(GuitarMonitoringEnabled, GuitarMonitorVolume);
+        _previewPlayer.SetVolume(GuitarMonitorVolume);
         if (_liveAmpEngine is not null)
         {
             _liveAmpEngine.MonitoringEnabled = GuitarMonitoringEnabled;
             _liveAmpEngine.MonitorVolume = GuitarMonitorVolume;
         }
+    }
+
+    [RelayCommand] public void ToggleGate() => GateEnabled = !GateEnabled;
+    [RelayCommand] public void ToggleComp() => CompEnabled = !CompEnabled;
+    [RelayCommand] public void ToggleDelay() => DelayEnabled = !DelayEnabled;
+    [RelayCommand] public void ToggleReverb() => ReverbEnabled = !ReverbEnabled;
+
+    [RelayCommand]
+    public void ToggleDrivePedal()
+    {
+        SelectedPedal = SelectedPedal == PedalType.None ? PedalType.TubeScreamer : PedalType.None;
+    }
+
+    [RelayCommand]
+    public void ToggleModulation()
+    {
+        SelectedModulation = SelectedModulation == ModulationType.None ? ModulationType.Chorus : ModulationType.None;
+    }
+
+    // --- Song Preview Commands (Listen to Song through Current AmpliTube Rig!) ---
+    [RelayCommand]
+    public void ToggleSongPreview()
+    {
+        if (IsPreviewPlaying)
+        {
+            _previewPlayer.TogglePause();
+            IsPreviewPaused = _previewPlayer.IsPaused;
+            PreviewButtonText = IsPreviewPaused ? "▶ Продолжить" : "⏸ Пауза";
+            return;
+        }
+
+        StartSongPreview();
+    }
+
+    public void StartSongPreview()
+    {
+        if (SelectedSong is null || !File.Exists(SelectedSong.SourcePath))
+        {
+            StatusMessage = "Выберите песню в библиотеке для прослушивания.";
+            return;
+        }
+
+        StopGameplay(showResults: false);
+        StopLiveMonitor();
+
+        try
+        {
+            int? trackIdx = SelectedTrack?.Index;
+            var song = TabImporter.LoadFromFile(SelectedSong.SourcePath, trackIdx, generateBackingMidi: true);
+            var preset = BuildCurrentTonePreset();
+
+            _previewPlayer.LoopEnabled = PreviewLoopEnabled;
+            _previewPlayer.SetVolume(GuitarMonitorVolume);
+            _previewPlayer.LoadSong(
+                song,
+                preset,
+                soundFontPath: string.IsNullOrWhiteSpace(SoundFontPath) ? null : SoundFontPath,
+                enableBacking: BackingEnabled,
+                backingVolume: BackingVolume);
+            _previewPlayer.Play();
+
+            PreviewDurationSec = Math.Max(1.0, _previewPlayer.DurationSec);
+            IsPreviewPlaying = true;
+            IsPreviewPaused = false;
+            PreviewButtonText = "⏸ Пауза";
+            StatusMessage = $"Прослушивание: «{song.Title}» через стек «{preset.Name}»";
+
+            _previewTimer?.Stop();
+            _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+            _previewTimer.Tick += (_, _) =>
+            {
+                if (!_previewPlayer.IsPlaying)
+                {
+                    StopSongPreview();
+                    return;
+                }
+
+                _updatingPreviewSlider = true;
+                try
+                {
+                    PreviewPositionSec = _previewPlayer.PositionSec;
+                    PreviewVuLevel = Math.Clamp(_previewPlayer.OutputLevel * 100.0, 0.0, 100.0);
+                    PreviewTimeText = $"{FormatMinSec(_previewPlayer.PositionSec)} / {FormatMinSec(_previewPlayer.DurationSec)}";
+                }
+                finally
+                {
+                    _updatingPreviewSlider = false;
+                }
+            };
+            _previewTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Ошибка прослушивания: {ex.Message}";
+            StopSongPreview();
+        }
+    }
+
+    [RelayCommand]
+    public void StopSongPreview()
+    {
+        _previewTimer?.Stop();
+        _previewTimer = null;
+        _previewPlayer.Stop();
+        IsPreviewPlaying = false;
+        IsPreviewPaused = false;
+        PreviewVuLevel = 0.0;
+        PreviewButtonText = "🎧 Прослушать песню";
+        _updatingPreviewSlider = true;
+        PreviewPositionSec = 0.0;
+        PreviewTimeText = $"0:00 / {FormatMinSec(PreviewDurationSec)}";
+        _updatingPreviewSlider = false;
+    }
+
+    private static string FormatMinSec(double seconds)
+    {
+        int total = Math.Max(0, (int)Math.Floor(seconds));
+        return $"{total / 60}:{total % 60:D2}";
     }
 
     [RelayCommand]
@@ -577,6 +803,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StopLiveMonitor();
         }
 
+        if (screen is not ("Library" or "ToneStudio"))
+        {
+            StopSongPreview();
+        }
+
         if (ActiveScreen == "Calibration" && screen != "Calibration")
         {
             StopVideoCalibration();
@@ -736,6 +967,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
+        StopSongPreview();
         StopLiveMonitor();
         StopGameplay(showResults: false);
 
@@ -1273,6 +1505,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        StopSongPreview();
+        _previewPlayer.Dispose();
         StopGameplay(showResults: false);
         StopLiveMonitor();
         StopVideoCalibration();
