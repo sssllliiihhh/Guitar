@@ -6,7 +6,7 @@ namespace FretRun.Dsp;
 
 /// <summary>
 /// Allocation-free biquad IIR filter (Direct Form II Transposed) used in tone stacks,
-/// pedal pre-emphasis filters, and speaker cabinet resonance shaping.
+/// pedal pre-emphasis filters, anti-aliasing filters, and speaker cabinet resonance shaping.
 /// </summary>
 internal struct BiquadFilter
 {
@@ -99,10 +99,10 @@ internal struct BiquadFilter
 }
 
 /// <summary>
-/// Real-time, zero-allocation electric guitar rig emulator:
-/// Noise Gate -> Compressor -> Stompbox Overdrive/Distortion/Fuzz -> Tube Amp Head (asymmetric waveshaper + 3-band EQ + Presence)
-/// -> Cabinet Speaker Simulator (FIR IR convolution + speaker resonance/rolloff filters) -> Stereo Chorus/Phaser
-/// -> Stereo Ping-Pong Analog Delay -> Stereo Freeverb Reverb -> Safety Soft Limiter.
+/// Real-time, zero-allocation electric guitar rig emulator with 2x oversampled tube/pedal nonlinearity:
+/// Noise Gate -> Compressor -> [2x Oversampled: Drive/Fuzz Pedal -> Multi-stage Soft-Knee Tube Amp Head with inter-stage Miller LPF]
+/// -> 3-Band Tone Stack + Presence -> Cabinet Speaker Simulator (FIR IR + smooth 3-pole Butterworth rolloff &amp; ice-pick tamer)
+/// -> Stereo Chorus/Phaser -> Warm Analog Ping-Pong Delay -> Warm Damped Reverb -> Soft Limiter.
 ///
 /// Safe to invoke directly inside real-time audio callbacks (IAudioProcessor.Process).
 /// </summary>
@@ -110,10 +110,11 @@ public sealed class GuitarAmpEngine
 {
     private const int MaxIrTaps = 128;
     private const int IrMask = MaxIrTaps - 1;
-    private const int MaxDelaySamples = 96000; // 1.0 sec @ 96 kHz
+    private const int MaxDelaySamples = 96000;
     private const int MaxModSamples = 4096;
 
     private readonly int _sampleRate;
+    private readonly int _osRate; // 2x oversampled rate for nonlinear stages (eliminates aliasing fizz!)
     private volatile GuitarTonePreset _preset = TonePresetLibrary.CleanSparkle;
     private int _presetVersion;
     private int _appliedVersion = -1;
@@ -123,31 +124,41 @@ public sealed class GuitarAmpEngine
     private float _gateGain = 1f;
     private float _compEnv;
 
-    // Pedal filters
+    // 2x Oversampling anti-aliasing filters (operating at _osRate)
+    private float _osPrevIn;
+    private BiquadFilter _osUpLpf;
+    private BiquadFilter _osDownLpf;
+
+    // Pedal & inter-stage tube filters (operating at _osRate)
     private BiquadFilter _pedalPreHpf;
     private BiquadFilter _pedalMidHump;
     private BiquadFilter _pedalToneLpf;
-
-    // Amp tone stack + DC blockers
     private BiquadFilter _ampInputHpf;
+    private BiquadFilter _ampPreClipLpf;
+    private BiquadFilter _ampInterStageLpf;
+    private float _tubeSagEnv;
+    private float _dcPrevX;
+    private float _dcPrevY;
+
+    // Amp tone stack (operating at _sampleRate)
     private BiquadFilter _ampBass;
     private BiquadFilter _ampMid;
     private BiquadFilter _ampTreble;
     private BiquadFilter _ampPresence;
-    private float _dcPrevX;
-    private float _dcPrevY;
 
-    // Cabinet simulator: FIR convolution + cascaded speaker filters
+    // Cabinet simulator: FIR convolution + smooth cascaded speaker filters (no shrill ringing!)
     private readonly float[] _irCoeffs = new float[MaxIrTaps];
     private readonly float[] _irRing = new float[MaxIrTaps];
-    private int _irLength = 64;
+    private int _irLength = 48;
     private int _irWritePos;
     private BiquadFilter _cabHpf;
     private BiquadFilter _cabResonance;
-    private BiquadFilter _cabPresence;
     private BiquadFilter _cabNotch;
+    private BiquadFilter _cabPresence;
+    private BiquadFilter _cabFizzTamer;
     private BiquadFilter _cabLpf1;
     private BiquadFilter _cabLpf2;
+    private BiquadFilter _cabLpf3;
 
     // Modulation (Stereo Chorus / Phaser)
     private readonly float[] _modDelay = new float[MaxModSamples];
@@ -162,7 +173,7 @@ public sealed class GuitarAmpEngine
     private float _delayFbLpL;
     private float _delayFbLpR;
 
-    // Stereo Schroeder/Freeverb Reverb (4 comb + 2 allpass per channel, pre-allocated)
+    // Stereo Freeverb Reverb (warmly damped comb + allpass filters)
     private readonly float[][] _combBufL;
     private readonly float[][] _combBufR;
     private readonly int[] _combPosL = new int[4];
@@ -174,7 +185,7 @@ public sealed class GuitarAmpEngine
     private readonly int[] _apPosL = new int[2];
     private readonly int[] _apPosR = new int[2];
 
-    // Optional reference tone generator for Guided Tuner (plays target string note through speakers)
+    // Optional reference tone generator for Guided Tuner
     private volatile float _refToneHz;
     private volatile float _refToneGain;
     private double _refTonePhase;
@@ -182,6 +193,7 @@ public sealed class GuitarAmpEngine
     public GuitarAmpEngine(int sampleRate = 48000)
     {
         _sampleRate = sampleRate > 0 ? sampleRate : 48000;
+        _osRate = _sampleRate * 2;
         double scale = _sampleRate / 44100.0;
 
         int[] combLensL = [(int)(1116 * scale), (int)(1188 * scale), (int)(1277 * scale), (int)(1356 * scale)];
@@ -205,6 +217,9 @@ public sealed class GuitarAmpEngine
             _apBufR[i] = new float[Math.Max(32, apLensR[i])];
         }
 
+        _osUpLpf.SetLowPass(_osRate, _sampleRate * 0.40, 0.7071);
+        _osDownLpf.SetLowPass(_osRate, _sampleRate * 0.38, 0.7071);
+
         SetPreset(TonePresetLibrary.CleanSparkle);
     }
 
@@ -218,20 +233,12 @@ public sealed class GuitarAmpEngine
         Interlocked.Increment(ref _presetVersion);
     }
 
-    /// <summary>
-    /// Plays or mutes a smooth guitar-like reference pitch (e.g. for tuning strings by ear).
-    /// Set hz &lt;= 0 to stop.
-    /// </summary>
     public void SetReferenceTone(float hz, float gain = 0.22f)
     {
         _refToneHz = hz;
         _refToneGain = hz > 20f ? Math.Clamp(gain, 0f, 0.5f) : 0f;
     }
 
-    /// <summary>
-    /// Loads a custom mono impulse response array (normalized, truncated to MaxIrTaps).
-    /// Call from non-RT thread before/during preset updates.
-    /// </summary>
     public void LoadCustomIr(ReadOnlySpan<float> irSamples)
     {
         int len = Math.Clamp(irSamples.Length, 1, MaxIrTaps);
@@ -263,7 +270,6 @@ public sealed class GuitarAmpEngine
     {
         int frames = Math.Min(monoInput.Length, stereoOutput.Length / 2);
 
-        // Mix optional tuner reference tone even if guitar monitoring is muted.
         float refHz = _refToneHz;
         float refGain = _refToneGain;
         if (refHz > 20f && refGain > 0.0005f)
@@ -271,10 +277,9 @@ public sealed class GuitarAmpEngine
             double phaseStep = 2.0 * Math.PI * refHz / _sampleRate;
             for (int i = 0; i < frames; i++)
             {
-                // Warm guitar-like reference tone (fundamental + gentle 2nd & 3rd harmonics).
-                float s = (float)(Math.Sin(_refTonePhase) * 0.72
-                    + Math.Sin(_refTonePhase * 2.0) * 0.20
-                    + Math.Sin(_refTonePhase * 3.0) * 0.08) * refGain;
+                float s = (float)(Math.Sin(_refTonePhase) * 0.78
+                    + Math.Sin(_refTonePhase * 2.0) * 0.16
+                    + Math.Sin(_refTonePhase * 3.0) * 0.06) * refGain;
                 _refTonePhase += phaseStep;
                 if (_refTonePhase > 2.0 * Math.PI)
                 {
@@ -304,13 +309,13 @@ public sealed class GuitarAmpEngine
         int delaySamplesL = Math.Clamp((int)(_sampleRate * (preset.DelayTimeMs / 1000.0)), 64, MaxDelaySamples - 2);
         int delaySamplesR = Math.Clamp((int)(delaySamplesL * 0.75f), 64, MaxDelaySamples - 2);
         double modPhaseInc = 2.0 * Math.PI * Math.Clamp(preset.ModRateHz, 0.1f, 8f) / _sampleRate;
-        float reverbFb = Math.Clamp(0.66f + preset.ReverbRoomSize * 0.27f, 0.60f, 0.93f);
+        float reverbFb = Math.Clamp(0.64f + preset.ReverbRoomSize * 0.26f, 0.58f, 0.90f);
 
         for (int i = 0; i < frames; i++)
         {
             float x = monoInput[i];
 
-            // 1. Noise Gate (fast attack, smooth release)
+            // 1. Noise Gate
             if (preset.GateEnabled)
             {
                 float absX = MathF.Abs(x);
@@ -321,51 +326,57 @@ public sealed class GuitarAmpEngine
                 x *= _gateGain;
             }
 
-            // 2. Optical/VCA Compressor Pedal
+            // 2. Optical Compressor Pedal
             if (preset.CompEnabled && preset.CompAmount > 0.01f)
             {
                 float absX = MathF.Abs(x);
                 _compEnv = absX > _compEnv ? (0.96f * _compEnv + 0.04f * absX) : (0.9995f * _compEnv + 0.0005f * absX);
-                float thresh = 0.08f;
+                float thresh = 0.09f;
                 if (_compEnv > thresh)
                 {
                     float over = _compEnv / thresh;
-                    float ratio = 1f + preset.CompAmount * 5f;
-                    float gainRed = MathF.Pow(over, (1f / ratio) - 1f);
-                    x *= gainRed;
+                    float ratio = 1f + preset.CompAmount * 4.5f;
+                    x *= MathF.Pow(over, (1f / ratio) - 1f);
                 }
 
-                x *= 1f + preset.CompAmount * 0.9f;
+                x *= 1f + preset.CompAmount * 0.75f;
             }
 
-            // 3. Stompbox Drive / Fuzz Pedal
-            if (preset.Pedal != PedalType.None)
-            {
-                x = ProcessDrivePedal(x, preset);
-            }
+            // 3 & 4. 2x Oversampled Drive Pedal + Multi-stage Soft-Knee Tube Amp Head
+            //        (2x linear interpolation -> anti-alias LPF -> nonlinear stages -> anti-alias LPF -> downsample)
+            float midSample = 0.5f * (_osPrevIn + x);
+            _osPrevIn = x;
 
-            // 4. Vacuum-Tube Amp Head (input tighten + asymmetric tube stages + 3-band tone stack)
-            x = ProcessAmpHead(x, preset);
+            float os0 = ProcessNonlinearStage(_osUpLpf.Process(midSample), preset);
+            float os1 = ProcessNonlinearStage(_osUpLpf.Process(x), preset);
+            _ = _osDownLpf.Process(os0);
+            float ampOut = _osDownLpf.Process(os1);
 
-            // 5. Speaker Cabinet Simulator (FIR IR + cabinet resonance + high-frequency speaker rolloff)
+            // 4b. Amp 3-Band Tone Stack + Presence (at base sample rate)
+            float eq = _ampBass.Process(ampOut);
+            eq = _ampMid.Process(eq);
+            eq = _ampTreble.Process(eq);
+            eq = _ampPresence.Process(eq);
+
+            // 5. Speaker Cabinet Simulator (FIR IR + warm wood thump + smooth 3-pole rolloff)
             if (preset.Cabinet != CabinetModel.Bypass)
             {
-                x = ProcessCabinet(x);
+                eq = ProcessCabinet(eq);
             }
 
             // 6. Stereo Modulation (Chorus / Phaser)
-            float left = x;
-            float right = x;
+            float left = eq;
+            float right = eq;
             if (preset.Modulation == ModulationType.Chorus && preset.ModMix > 0.005f)
             {
-                ProcessChorus(x, preset, modPhaseInc, out left, out right);
+                ProcessChorus(eq, preset, modPhaseInc, out left, out right);
             }
             else if (preset.Modulation == ModulationType.Phaser && preset.ModMix > 0.005f)
             {
-                ProcessPhaser(x, preset, modPhaseInc, out left, out right);
+                ProcessPhaser(eq, preset, modPhaseInc, out left, out right);
             }
 
-            // 7. Stereo Ping-Pong Analog Delay
+            // 7. Warm Analog Ping-Pong Delay
             if (preset.DelayEnabled && preset.DelayMix > 0.005f)
             {
                 int readL = (_delayWritePos - delaySamplesL + MaxDelaySamples) % MaxDelaySamples;
@@ -373,11 +384,11 @@ public sealed class GuitarAmpEngine
                 float tapL = _delayL[readL];
                 float tapR = _delayR[readR];
 
-                // Dark analog feedback low-pass filter
-                _delayFbLpL = 0.72f * _delayFbLpL + 0.28f * tapR;
-                _delayFbLpR = 0.72f * _delayFbLpR + 0.28f * tapL;
+                // Darker analog bucket-brigade feedback low-pass
+                _delayFbLpL = 0.78f * _delayFbLpL + 0.22f * tapR;
+                _delayFbLpR = 0.78f * _delayFbLpR + 0.22f * tapL;
 
-                float fb = Math.Clamp(preset.DelayFeedback, 0f, 0.78f);
+                float fb = Math.Clamp(preset.DelayFeedback, 0f, 0.76f);
                 _delayL[_delayWritePos] = left + _delayFbLpL * fb;
                 _delayR[_delayWritePos] = right + _delayFbLpR * fb;
                 _delayWritePos = (_delayWritePos + 1) % MaxDelaySamples;
@@ -386,19 +397,30 @@ public sealed class GuitarAmpEngine
                 right += tapR * preset.DelayMix;
             }
 
-            // 8. Stereo Reverb (Freeverb topology)
+            // 8. Warm Damped Stereo Reverb
             if (preset.ReverbEnabled && preset.ReverbMix > 0.005f)
             {
                 ProcessReverb(left, right, reverbFb, preset.ReverbMix, out left, out right);
             }
 
-            // 9. Master Output + Safety Soft Limiter (prevents harsh digital clipping in speakers)
-            float outL = MathF.Tanh(left * outScale * 1.1f) * 0.92f;
-            float outR = MathF.Tanh(right * outScale * 1.1f) * 0.92f;
+            // 9. Master Output + Transparent Soft-Knee Safety Limiter
+            float outL = SoftTubeClip(left * outScale * 1.05f) * 0.90f;
+            float outR = SoftTubeClip(right * outScale * 1.05f) * 0.90f;
 
-            stereoOutput[i * 2] = Math.Clamp(stereoOutput[i * 2] + outL, -0.98f, 0.98f);
-            stereoOutput[i * 2 + 1] = Math.Clamp(stereoOutput[i * 2 + 1] + outR, -0.98f, 0.98f);
+            stereoOutput[i * 2] = Math.Clamp(stereoOutput[i * 2] + outL, -0.96f, 0.96f);
+            stereoOutput[i * 2 + 1] = Math.Clamp(stereoOutput[i * 2 + 1] + outR, -0.96f, 0.96f);
         }
+    }
+
+    // Runs at 2x oversampled rate (_osRate) for alias-free, smooth analog overdrive & distortion.
+    private float ProcessNonlinearStage(float x, GuitarTonePreset p)
+    {
+        if (p.Pedal != PedalType.None)
+        {
+            x = ProcessDrivePedal(x, p);
+        }
+
+        return ProcessAmpHead(x, p);
     }
 
     private float ProcessDrivePedal(float x, GuitarTonePreset p)
@@ -409,27 +431,26 @@ public sealed class GuitarAmpEngine
         switch (p.Pedal)
         {
             case PedalType.CleanBoost:
-                return MathF.Tanh(x * (1f + drive * 2.2f)) * level;
+                return SoftTubeClip(x * (1f + drive * 1.8f)) * level;
 
             case PedalType.TubeScreamer:
-                // Classic TS808: tight bass cut, 720 Hz mid hump, symmetric soft diode clipping + dry blend.
+                // Classic warm TS808 soft diode clipping with 720 Hz mid focus + clean blend
                 float pre = _pedalMidHump.Process(_pedalPreHpf.Process(x));
-                float driven = MathF.Tanh(pre * (2.0f + drive * 12.0f));
-                float mixed = driven * 0.82f + pre * 0.18f;
+                float driven = SoftTubeClip(pre * (1.8f + drive * 6.5f));
+                float mixed = driven * 0.78f + pre * 0.22f;
                 return _pedalToneLpf.Process(mixed) * level;
 
             case PedalType.RatDistortion:
-                // Hard-clipping op-amp + filter control
-                float ratPre = _pedalPreHpf.Process(x) * (3.0f + drive * 20.0f);
-                float clipped = Math.Clamp(ratPre, -0.75f, 0.75f);
-                clipped = MathF.Tanh(clipped * 1.5f);
-                return _pedalToneLpf.Process(clipped) * level * 0.85f;
+                // Warm-edged op-amp grunge distortion (asymmetric soft-hard knee, no digital buzz)
+                float ratPre = _pedalPreHpf.Process(x) * (2.4f + drive * 11.0f);
+                float clipped = MathF.Atan(ratPre * 1.15f + 0.08f) * 0.6366f - 0.05f;
+                return _pedalToneLpf.Process(clipped) * level * 0.88f;
 
             case PedalType.BigMuffFuzz:
-                // Cascaded dual transistor clipping stages with thick sustain
-                float s1 = MathF.Tanh(x * (4.0f + drive * 24.0f) + 0.08f);
-                float s2 = MathF.Tanh(s1 * (2.5f + drive * 8.0f) - 0.06f);
-                return _pedalToneLpf.Process(s2) * level * 0.78f;
+                // Thick, wooly dual-stage transistor fuzz with smooth top-end rolloff
+                float s1 = SoftTubeClip(x * (2.8f + drive * 10.0f) + 0.06f) - 0.058f;
+                float s2 = SoftTubeClip(s1 * (2.0f + drive * 5.0f) - 0.05f) + 0.048f;
+                return _pedalToneLpf.Process(s2) * level * 0.82f;
 
             default:
                 return x;
@@ -440,55 +461,65 @@ public sealed class GuitarAmpEngine
     {
         float g = Math.Clamp(p.AmpGain, 0f, 1f);
         x = _ampInputHpf.Process(x);
+        x = _ampPreClipLpf.Process(x);
+
+        // Subtle tube power-supply sag (softens harsh pick transients into warm bloom)
+        float absX = MathF.Abs(x);
+        _tubeSagEnv = absX > _tubeSagEnv ? (0.985f * _tubeSagEnv + 0.015f * absX) : (0.9996f * _tubeSagEnv + 0.0004f * absX);
+        float sag = 1f / (1f + _tubeSagEnv * 0.55f);
+        x *= sag;
 
         switch (p.Amp)
         {
             case AmpModel.CleanTwin:
-                x = MathF.Tanh(x * (1.2f + g * 2.5f));
+                x = SoftTubeClip(x * (1.15f + g * 1.8f));
                 break;
 
             case AmpModel.AcousticPreamp:
-                x = MathF.Tanh(x * (1.1f + g * 1.2f));
+                x = SoftTubeClip(x * (1.05f + g * 0.9f));
                 break;
 
             case AmpModel.BluesTweed:
-                // Warm asymmetric triode stage (adds musical 2nd harmonic)
-                float t1 = MathF.Tanh((x * (1.8f + g * 8.0f)) + 0.12f) - 0.119f;
-                x = MathF.Tanh(t1 * (1.2f + g * 2.2f));
+                // Warm 12AX7 asymmetric triode saturation (rich musical 2nd harmonic)
+                float t1 = SoftTubeClip((x * (1.6f + g * 5.2f)) + 0.11f) - 0.109f;
+                t1 = _ampInterStageLpf.Process(t1);
+                x = SoftTubeClip(t1 * (1.15f + g * 1.8f));
                 break;
 
             case AmpModel.BritishCrunch:
-                // 2 cascaded preamp tubes + power-amp compression
-                float b1 = MathF.Tanh((x * (2.4f + g * 14.0f)) + 0.10f) - 0.099f;
-                float b2 = MathF.Tanh((b1 * (1.8f + g * 5.0f)) - 0.08f) + 0.079f;
-                x = b2 * 0.85f;
+                // Classic Plexi / JCM800 two-stage tube preamp with inter-stage smoothing
+                float b1 = SoftTubeClip((x * (2.0f + g * 8.0f)) + 0.09f) - 0.089f;
+                b1 = _ampInterStageLpf.Process(b1);
+                float b2 = SoftTubeClip((b1 * (1.6f + g * 3.8f)) - 0.07f) + 0.069f;
+                x = b2 * 0.88f;
                 break;
 
             case AmpModel.ModernHighGain:
-                // 3 tight cascaded high-gain tube stages
-                float m1 = MathF.Tanh((x * (3.5f + g * 22.0f)) + 0.14f) - 0.139f;
-                float m2 = MathF.Tanh((m1 * (2.2f + g * 8.0f)) - 0.10f) + 0.099f;
-                float m3 = MathF.Tanh(m2 * (1.6f + g * 3.5f));
-                x = m3 * 0.75f;
+                // Liquid 3-stage high-gain preamp with Miller-capacitance smoothing between stages
+                float m1 = SoftTubeClip((x * (2.6f + g * 11.0f)) + 0.12f) - 0.118f;
+                m1 = _ampInterStageLpf.Process(m1);
+                float m2 = SoftTubeClip((m1 * (1.9f + g * 5.2f)) - 0.09f) + 0.089f;
+                float m3 = MathF.Atan(m2 * (1.4f + g * 2.4f)) * 0.6366f;
+                x = m3 * 0.84f;
                 break;
         }
 
-        // Remove any DC offset introduced by asymmetric tube bias.
-        float dc = x - _dcPrevX + 0.996f * _dcPrevY;
+        // Remove DC offset introduced by asymmetric tube bias.
+        float dc = x - _dcPrevX + 0.997f * _dcPrevY;
         _dcPrevX = x;
         _dcPrevY = dc;
-
-        // 3-Band Tone Stack + Presence
-        float eq = _ampBass.Process(dc);
-        eq = _ampMid.Process(eq);
-        eq = _ampTreble.Process(eq);
-        eq = _ampPresence.Process(eq);
-        return eq;
+        return dc;
     }
+
+    /// <summary>
+    /// Smooth soft-knee algebraic tube waveshaper: x / sqrt(1 + x^2).
+    /// Produces rounder, warmer harmonic saturation than hard tanh/clipping.
+    /// </summary>
+    private static float SoftTubeClip(float x) => x / MathF.Sqrt(1f + x * x);
 
     private float ProcessCabinet(float x)
     {
-        // 1. Short FIR Impulse Response convolution (captures mic placement & cab early reflections)
+        // 1. Short FIR Impulse Response convolution (captures mic placement & cabinet early reflections)
         int writePos = _irWritePos & IrMask;
         _irRing[writePos] = x;
         float acc = 0f;
@@ -502,13 +533,15 @@ public sealed class GuitarAmpEngine
 
         _irWritePos = (writePos + 1) & IrMask;
 
-        // 2. Speaker cone resonance, box notch, and steep 24 dB/oct fizz rolloff
+        // 2. Warm wooden cab resonance, midrange voicing, 4 kHz fizz tamer, and smooth 3-pole Butterworth speaker rolloff
         float y = _cabHpf.Process(acc);
         y = _cabResonance.Process(y);
         y = _cabNotch.Process(y);
         y = _cabPresence.Process(y);
+        y = _cabFizzTamer.Process(y);
         y = _cabLpf1.Process(y);
         y = _cabLpf2.Process(y);
+        y = _cabLpf3.Process(y);
         return y;
     }
 
@@ -521,8 +554,8 @@ public sealed class GuitarAmpEngine
         _modPhase += phaseInc;
         if (_modPhase > 2.0 * Math.PI) _modPhase -= 2.0 * Math.PI;
 
-        float baseDelay = _sampleRate * 0.014f; // 14 ms center
-        float sweep = _sampleRate * 0.005f * p.ModDepth;
+        float baseDelay = _sampleRate * 0.015f;
+        float sweep = _sampleRate * 0.0055f * p.ModDepth;
 
         float wetL = ReadModDelay(baseDelay + lfoL * sweep);
         float wetR = ReadModDelay(baseDelay + lfoR * sweep);
@@ -551,7 +584,7 @@ public sealed class GuitarAmpEngine
         if (_modPhase > 2.0 * Math.PI) _modPhase -= 2.0 * Math.PI;
 
         float minF = 240f;
-        float maxF = 1600f * (0.4f + 0.6f * p.ModDepth);
+        float maxF = 1500f * (0.4f + 0.6f * p.ModDepth);
         float f = minF + (maxF - minF) * lfo;
         float a = (1f - MathF.Tan(MathF.PI * f / _sampleRate)) / (1f + MathF.Tan(MathF.PI * f / _sampleRate));
         a = Math.Clamp(a, -0.95f, 0.95f);
@@ -578,7 +611,7 @@ public sealed class GuitarAmpEngine
         float mono = (inL + inR) * 0.25f;
         float sumL = 0f;
         float sumR = 0f;
-        const float damp = 0.35f;
+        const float damp = 0.52f; // Warmly damped reverb tail (never metallic!)
 
         for (int c = 0; c < 4; c++)
         {
@@ -621,100 +654,107 @@ public sealed class GuitarAmpEngine
 
     private void ConfigureFiltersForPreset(GuitarTonePreset p)
     {
-        // Drive pedal shaping
-        _pedalPreHpf.SetHighPass(_sampleRate, p.Pedal == PedalType.TubeScreamer ? 280.0 : 90.0);
-        _pedalMidHump.SetPeaking(_sampleRate, 720.0, 1.1, p.Pedal == PedalType.TubeScreamer ? 6.5 : 0.0);
-        double pedalCutoff = 1400.0 + Math.Clamp(p.PedalTone, 0f, 1f) * 5200.0;
-        _pedalToneLpf.SetLowPass(_sampleRate, pedalCutoff);
+        // Pedal & pre-clip filters run at 2x oversampled rate (_osRate)
+        _pedalPreHpf.SetHighPass(_osRate, p.Pedal == PedalType.TubeScreamer ? 260.0 : 85.0);
+        _pedalMidHump.SetPeaking(_osRate, 720.0, 1.0, p.Pedal == PedalType.TubeScreamer ? 4.8 : 0.0);
+        double pedalCutoff = 1300.0 + Math.Clamp(p.PedalTone, 0f, 1f) * 3400.0;
+        _pedalToneLpf.SetLowPass(_osRate, pedalCutoff, 0.707);
 
-        // Amp input HPF (tightens low-end mud on high gain)
-        _ampInputHpf.SetHighPass(_sampleRate, p.Amp == AmpModel.ModernHighGain ? 115.0 : 65.0);
+        _ampInputHpf.SetHighPass(_osRate, p.Amp == AmpModel.ModernHighGain ? 110.0 : 65.0);
+        // Gentle pre-clip & inter-stage Miller capacitance rolloff eliminates harsh digital distortion fizz!
+        _ampPreClipLpf.SetLowPass(_osRate, p.Amp == AmpModel.AcousticPreamp ? 8500.0 : 5200.0, 0.707);
+        _ampInterStageLpf.SetLowPass(_osRate, p.Amp == AmpModel.ModernHighGain ? 4400.0 : 5000.0, 0.707);
 
-        // 3-band EQ + Presence (-10 dB .. +10 dB around 0.5 neutral)
-        _ampBass.SetLowShelf(_sampleRate, 110.0, (p.Bass - 0.5) * 18.0);
-        _ampMid.SetPeaking(_sampleRate, p.Amp == AmpModel.ModernHighGain ? 650.0 : 780.0, 1.0, (p.Mid - 0.5) * 16.0);
-        _ampTreble.SetHighShelf(_sampleRate, 2800.0, (p.Treble - 0.5) * 16.0);
-        _ampPresence.SetPeaking(_sampleRate, 4600.0, 1.2, (p.Presence - 0.5) * 12.0);
+        // Musical 3-band EQ + Presence (-8 dB .. +8 dB around 0.5 neutral)
+        _ampBass.SetLowShelf(_sampleRate, 115.0, (p.Bass - 0.5) * 14.0);
+        _ampMid.SetPeaking(_sampleRate, p.Amp == AmpModel.ModernHighGain ? 620.0 : 760.0, 0.95, (p.Mid - 0.5) * 12.0);
+        _ampTreble.SetHighShelf(_sampleRate, 2400.0, (p.Treble - 0.5) * 11.0);
+        _ampPresence.SetPeaking(_sampleRate, 3600.0, 1.0, (p.Presence - 0.5) * 8.0);
 
-        // Speaker cabinet IR + resonance filters
         ConfigureCabinet(p.Cabinet);
     }
 
     private void ConfigureCabinet(CabinetModel cab)
     {
-        // Build short physically-modeled speaker + mic-room early-reflection FIR impulse response
+        // Smooth early-reflection FIR + warm natural speaker cone voicing (no spiky resonances!)
         _irLength = 48;
         Array.Clear(_irCoeffs);
-        _irCoeffs[0] = 0.72f;
+        _irCoeffs[0] = 0.76f;
 
         switch (cab)
         {
             case CabinetModel.Cab1x12Combo:
-                _irCoeffs[3] = 0.24f;
-                _irCoeffs[7] = -0.14f;
-                _irCoeffs[15] = 0.11f;
-                _irCoeffs[26] = -0.06f;
-                _cabHpf.SetHighPass(_sampleRate, 85.0, 0.8);
-                _cabResonance.SetPeaking(_sampleRate, 120.0, 1.8, 3.5);
-                _cabNotch.SetPeaking(_sampleRate, 420.0, 2.0, -2.5);
-                _cabPresence.SetPeaking(_sampleRate, 2700.0, 1.4, 3.0);
-                _cabLpf1.SetLowPass(_sampleRate, 5400.0, 0.85);
-                _cabLpf2.SetLowPass(_sampleRate, 6200.0, 0.707);
+                _irCoeffs[3] = 0.22f;
+                _irCoeffs[8] = -0.10f;
+                _irCoeffs[17] = 0.08f;
+                _irCoeffs[29] = -0.04f;
+                _cabHpf.SetHighPass(_sampleRate, 80.0, 0.707);
+                _cabResonance.SetPeaking(_sampleRate, 125.0, 1.3, 3.2);
+                _cabNotch.SetPeaking(_sampleRate, 420.0, 1.5, -2.0);
+                _cabPresence.SetPeaking(_sampleRate, 2100.0, 1.1, 1.6);
+                _cabFizzTamer.SetPeaking(_sampleRate, 3900.0, 1.2, -3.5);
+                _cabLpf1.SetLowPass(_sampleRate, 4600.0, 0.707);
+                _cabLpf2.SetLowPass(_sampleRate, 5200.0, 0.707);
+                _cabLpf3.SetLowPass(_sampleRate, 5800.0, 0.707);
                 break;
 
             case CabinetModel.Cab2x12Open:
-                _irCoeffs[2] = 0.28f;
-                _irCoeffs[6] = -0.16f;
-                _irCoeffs[13] = 0.14f;
-                _irCoeffs[21] = -0.09f;
-                _irCoeffs[34] = 0.05f;
-                _cabHpf.SetHighPass(_sampleRate, 78.0, 0.8);
-                _cabResonance.SetPeaking(_sampleRate, 108.0, 1.6, 4.0);
-                _cabNotch.SetPeaking(_sampleRate, 380.0, 1.8, -2.0);
-                _cabPresence.SetPeaking(_sampleRate, 2400.0, 1.3, 3.8);
-                _cabLpf1.SetLowPass(_sampleRate, 5000.0, 0.9);
-                _cabLpf2.SetLowPass(_sampleRate, 5800.0, 0.707);
+                _irCoeffs[2] = 0.24f;
+                _irCoeffs[7] = -0.12f;
+                _irCoeffs[14] = 0.10f;
+                _irCoeffs[24] = -0.06f;
+                _cabHpf.SetHighPass(_sampleRate, 75.0, 0.707);
+                _cabResonance.SetPeaking(_sampleRate, 112.0, 1.3, 3.6);
+                _cabNotch.SetPeaking(_sampleRate, 390.0, 1.5, -2.0);
+                _cabPresence.SetPeaking(_sampleRate, 2000.0, 1.1, 1.8);
+                _cabFizzTamer.SetPeaking(_sampleRate, 3800.0, 1.2, -4.0);
+                _cabLpf1.SetLowPass(_sampleRate, 4300.0, 0.707);
+                _cabLpf2.SetLowPass(_sampleRate, 4900.0, 0.707);
+                _cabLpf3.SetLowPass(_sampleRate, 5500.0, 0.707);
                 break;
 
             case CabinetModel.Cab4x12Vintage30:
-                _irCoeffs[2] = 0.30f;
-                _irCoeffs[5] = -0.22f;
-                _irCoeffs[11] = 0.18f;
-                _irCoeffs[18] = -0.11f;
-                _irCoeffs[29] = 0.06f;
-                _cabHpf.SetHighPass(_sampleRate, 72.0, 0.9);
-                _cabResonance.SetPeaking(_sampleRate, 98.0, 2.0, 5.0);
-                _cabNotch.SetPeaking(_sampleRate, 500.0, 1.8, -3.5);
-                _cabPresence.SetPeaking(_sampleRate, 2600.0, 1.5, 5.2); // signature V30 upper-mid bite
-                _cabLpf1.SetLowPass(_sampleRate, 4600.0, 0.95);
-                _cabLpf2.SetLowPass(_sampleRate, 5200.0, 0.75);
+                _irCoeffs[2] = 0.26f;
+                _irCoeffs[6] = -0.15f;
+                _irCoeffs[13] = 0.12f;
+                _irCoeffs[22] = -0.07f;
+                _cabHpf.SetHighPass(_sampleRate, 72.0, 0.75);
+                _cabResonance.SetPeaking(_sampleRate, 102.0, 1.4, 4.2);
+                _cabNotch.SetPeaking(_sampleRate, 480.0, 1.5, -2.8);
+                _cabPresence.SetPeaking(_sampleRate, 2200.0, 1.2, 2.4); // smooth V30 warm upper-mid punch
+                _cabFizzTamer.SetPeaking(_sampleRate, 4100.0, 1.3, -5.0); // tames ice-pick fizz
+                _cabLpf1.SetLowPass(_sampleRate, 4000.0, 0.707);
+                _cabLpf2.SetLowPass(_sampleRate, 4500.0, 0.707);
+                _cabLpf3.SetLowPass(_sampleRate, 5000.0, 0.707);
                 break;
 
             case CabinetModel.Cab4x12Modern:
-                _irCoeffs[2] = 0.26f;
-                _irCoeffs[4] = -0.20f;
-                _irCoeffs[9] = 0.16f;
-                _irCoeffs[17] = -0.10f;
-                _irCoeffs[25] = 0.07f;
-                _cabHpf.SetHighPass(_sampleRate, 70.0, 0.95);
-                _cabResonance.SetPeaking(_sampleRate, 92.0, 2.1, 5.5);
-                _cabNotch.SetPeaking(_sampleRate, 460.0, 1.6, -4.5); // tight modern metal scoop
-                _cabPresence.SetPeaking(_sampleRate, 3100.0, 1.6, 4.5);
-                _cabLpf1.SetLowPass(_sampleRate, 4500.0, 1.0);
-                _cabLpf2.SetLowPass(_sampleRate, 5100.0, 0.8);
+                _irCoeffs[2] = 0.24f;
+                _irCoeffs[5] = -0.14f;
+                _irCoeffs[11] = 0.11f;
+                _irCoeffs[20] = -0.06f;
+                _cabHpf.SetHighPass(_sampleRate, 68.0, 0.75);
+                _cabResonance.SetPeaking(_sampleRate, 96.0, 1.5, 4.8);
+                _cabNotch.SetPeaking(_sampleRate, 460.0, 1.4, -3.6);
+                _cabPresence.SetPeaking(_sampleRate, 2400.0, 1.2, 2.2);
+                _cabFizzTamer.SetPeaking(_sampleRate, 4000.0, 1.3, -5.5);
+                _cabLpf1.SetLowPass(_sampleRate, 3900.0, 0.707);
+                _cabLpf2.SetLowPass(_sampleRate, 4400.0, 0.707);
+                _cabLpf3.SetLowPass(_sampleRate, 4900.0, 0.707);
                 break;
 
             case CabinetModel.DirectAcoustic:
-                _irCoeffs[4] = 0.18f;
-                _irCoeffs[12] = 0.12f;
-                _irCoeffs[24] = -0.08f;
-                _irCoeffs[38] = 0.06f;
+                _irCoeffs[4] = 0.16f;
+                _irCoeffs[13] = 0.10f;
+                _irCoeffs[26] = -0.06f;
                 _cabHpf.SetHighPass(_sampleRate, 68.0, 0.707);
-                _cabResonance.SetPeaking(_sampleRate, 115.0, 1.4, 2.5);
-                _cabNotch.SetPeaking(_sampleRate, 450.0, 1.5, -2.0);
-                _cabPresence.SetPeaking(_sampleRate, 4200.0, 1.0, 2.5);
-                _cabLpf1.SetLowPass(_sampleRate, 9500.0, 0.707);
-                _cabLpf2.SetLowPass(_sampleRate, 11000.0, 0.707);
+                _cabResonance.SetPeaking(_sampleRate, 130.0, 1.2, 2.8);
+                _cabNotch.SetPeaking(_sampleRate, 440.0, 1.4, -1.8);
+                _cabPresence.SetPeaking(_sampleRate, 3200.0, 0.9, 1.5);
+                _cabFizzTamer.SetPeaking(_sampleRate, 5500.0, 1.1, -2.0);
+                _cabLpf1.SetLowPass(_sampleRate, 7500.0, 0.707);
+                _cabLpf2.SetLowPass(_sampleRate, 8800.0, 0.707);
+                _cabLpf3.SetLowPass(_sampleRate, 10000.0, 0.707);
                 break;
 
             default:
@@ -723,7 +763,6 @@ public sealed class GuitarAmpEngine
                 break;
         }
 
-        // Normalize IR energy so cabinet switching keeps consistent loudness.
         double sumSq = 0.0;
         for (int i = 0; i < _irLength; i++)
         {
@@ -742,8 +781,12 @@ public sealed class GuitarAmpEngine
         _gateEnv = 0f;
         _gateGain = 1f;
         _compEnv = 0f;
+        _osPrevIn = 0f;
+        _tubeSagEnv = 0f;
         _dcPrevX = 0f;
         _dcPrevY = 0f;
+        _osUpLpf.Reset();
+        _osDownLpf.Reset();
         Array.Clear(_irRing);
         Array.Clear(_modDelay);
         Array.Clear(_delayL);
