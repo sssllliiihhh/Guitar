@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Guitar Pro, MusicXML, and alphaTex importer using AlphaTab.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="AlphaTab" Version="1.9.0" />
+  </ItemGroup>
+</Project>

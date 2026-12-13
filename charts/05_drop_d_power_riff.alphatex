@@ -1,0 +1,9 @@
+\title "Drop D Power Riff"
+\artist "FretRun Exercises (CC BY-SA 4.0)"
+\tempo 116
+\tuning D2 A2 D3 G3 B3 E4
+.
+\section "Main Riff" :4 (0.6 0.5) (0.6 0.5) (3.6 3.5) (5.6 5.5) |
+(0.6 0.5) (0.6 0.5) (6.6 6.5) (5.6 5.5) |
+\section "Resolution" (0.6 0.5) (0.6 0.5) (3.6 3.5) (5.6 5.5) |
+(3.6 3.5) (0.6 0.5) (0.6 0.5) r

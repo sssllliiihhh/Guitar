@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>CLI probe tool for audio devices, live tuner, onset logging, WAV recording, and latency loopback.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\FretRun.Core\FretRun.Core.csproj" />
+    <ProjectReference Include="..\..\src\FretRun.Audio\FretRun.Audio.csproj" />
+    <ProjectReference Include="..\..\src\FretRun.Dsp\FretRun.Dsp.csproj" />
+  </ItemGroup>
+</Project>

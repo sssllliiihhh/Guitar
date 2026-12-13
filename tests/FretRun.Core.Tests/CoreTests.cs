@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using FretRun.Core;
+using Xunit;
+
+namespace FretRun.Core.Tests;
+
+public sealed class CoreTests
+{
+    [Fact]
+    public void Tuning_GetMidi_ComputesWithCapoAndConvention()
+    {
+        var std = Tuning.EStandard;
+        Assert.Equal(40, std.GetMidi(0, 0)); // 6th string open E2
+        Assert.Equal(45, std.GetMidi(0, 5)); // 6th string 5th fret A2 == 5th string open
+        Assert.Equal(64, std.GetMidi(5, 0)); // 1st string open E4
+        Assert.Equal(6, std.ToDisplayStringNumber(0));
+        Assert.Equal(1, std.ToDisplayStringNumber(5));
+
+        var capo2 = std with { Capo = 2 };
+        Assert.Equal(42, capo2.GetMidi(0, 0)); // F#2
+        Assert.Equal(47, capo2.GetMidi(0, 5)); // B2
+    }
+
+    [Fact]
+    public void MusicTheory_ConversionsRoundTrip()
+    {
+        Assert.Equal(440.0, MusicTheory.MidiToHz(69), 6);
+        Assert.Equal(82.406889, MusicTheory.MidiToHz(40), 4);
+        Assert.Equal("E2", MusicTheory.MidiToNoteName(40));
+        Assert.Equal("A4", MusicTheory.MidiToNoteName(69));
+        Assert.Equal(40, MusicTheory.ParseNoteName("E2"));
+        Assert.Equal(46, MusicTheory.ParseNoteName("Bb2"));
+        Assert.Equal(46, MusicTheory.ParseNoteName("A#2"));
+        Assert.Equal(0.0, MusicTheory.CentsFromMidi(440.0, 69), 4);
+    }
+
+    [Fact]
+    public void TempoMapCalculator_HandlesTempoChange()
+    {
+        // Measure 1 (4 quarters = 3840 ticks) at 120 BPM = 2.0 sec.
+        // Measure 2 (4 quarters = 3840 ticks) at 60 BPM = 4.0 sec.
+        var calc = new TempoMapCalculator([(0, 120.0, 4, 4), (3840, 60.0, 4, 4)]);
+        Assert.Equal(0.0, calc.TickToSeconds(0), 6);
+        Assert.Equal(0.5, calc.TickToSeconds(960), 6);
+        Assert.Equal(2.0, calc.TickToSeconds(3840), 6);
+        Assert.Equal(3.0, calc.TickToSeconds(3840 + 960), 6);
+        Assert.Equal(6.0, calc.TickToSeconds(7680), 6);
+    }
+
+    [Fact]
+    public void Judge_ScoringComboMultiplierAndWaitMode()
+    {
+        var events = Enumerable.Range(0, 12)
+            .Select(i => new ChartEvent(i, 1.0 + i * 0.5, 0.3, [new ChartNote(1.0 + i * 0.5, 0.3, 0, 0, 40, [])], null, i / 4, i % 4))
+            .ToList();
+
+        var song = new Song
+        {
+            Title = "Judge Test",
+            Tuning = Tuning.EStandard,
+            TempoMap = [new TempoPoint(0, 120, 4, 4)],
+            Events = events,
+            Sections = [new Section("Intro", 0, 8.0, 0, 2)],
+            DurationSec = 8.0
+        };
+
+        var judge = new Judge(song, new JudgeOptions());
+        for (int i = 0; i < 12; i++)
+        {
+            var res = judge.EvaluateMonophonicHit(1.0 + i * 0.5 + 0.01, (float)MusicTheory.MidiToHz(40), 0.95f);
+            Assert.NotNull(res);
+            Assert.Equal(HitGrade.Perfect, res.Value.Grade);
+        }
+
+        Assert.Equal(12, judge.Combo);
+        Assert.Equal(2, judge.Multiplier); // 10+ combo -> x2
+        var final = judge.FinalizeSession();
+        Assert.Equal(100.0, final.AccuracyPercent, 2);
+        Assert.Equal(5, final.Stars);
+
+        // Wait Mode test
+        var waitJudge = new Judge(song, new JudgeOptions(WaitMode: true));
+        Assert.False(waitJudge.ShouldWaitAt(0.5));
+        Assert.True(waitJudge.ShouldWaitAt(1.0));
+        // Wrong note in wait mode should NOT consume event 0
+        var wrong = waitJudge.EvaluateMonophonicHit(1.0, (float)MusicTheory.MidiToHz(45), 0.95f);
+        Assert.Equal(HitGrade.WrongNote, wrong?.Grade);
+        Assert.True(waitJudge.ShouldWaitAt(1.0));
+        // Right note unlocks Wait Mode
+        var ok = waitJudge.EvaluateMonophonicHit(1.0, (float)MusicTheory.MidiToHz(40), 0.95f);
+        Assert.Equal(HitGrade.Perfect, ok?.Grade);
+        Assert.False(waitJudge.ShouldWaitAt(1.0));
+    }
+
+    [Fact]
+    public void DifficultyGenerator_And_DynamicAdaptation()
+    {
+        var chord = new ChartNote[]
+        {
+            new(0.0, 0.5, 0, 0, 40, []),
+            new(0.0, 0.5, 1, 2, 47, []),
+            new(0.0, 0.5, 2, 2, 52, [Technique.Bend], 2f),
+            new(0.0, 0.5, 3, 0, 55, [])
+        };
+
+        var events = new List<ChartEvent>
+        {
+            new(0, 0.0, 0.25, chord, "Em", 0, 0),
+            new(1, 0.25, 0.25, chord, "Em", 0, 1),
+            new(2, 0.50, 0.25, chord, "Em", 0, 2),
+            new(3, 0.75, 0.25, chord, "Em", 0, 3)
+        };
+
+        var song = new Song
+        {
+            Title = "Diff Test",
+            Tuning = Tuning.EStandard,
+            TempoMap = [new TempoPoint(0, 120, 4, 4)],
+            Events = events,
+            Sections = [new Section("Verse", 0, 1.5, 0, 0)],
+            DurationSec = 1.5
+        };
+
+        var lvl1 = DifficultyGenerator.GenerateLevel(song, 1);
+        var lvl3 = DifficultyGenerator.GenerateLevel(song, 3);
+        var lvl5 = DifficultyGenerator.GenerateLevel(song, 5);
+
+        Assert.True(lvl1.Count <= lvl5.Count);
+        Assert.All(lvl1, e => Assert.Single(e.Notes)); // Root note only
+        Assert.All(lvl3, e => Assert.True(e.Notes.Length <= 2)); // Power chord reduction
+        Assert.Equal(4, lvl5[0].Notes.Length);
+
+        var tracker = new DynamicDifficultyTracker(song, initialLevel: 2);
+        Assert.Equal(3, tracker.UpdateSectionPerformance("Verse", 95.0)); // Level up
+        Assert.Equal(2, tracker.UpdateSectionPerformance("Verse", 50.0)); // Level down
+    }
+}

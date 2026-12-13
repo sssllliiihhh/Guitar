@@ -1,0 +1,34 @@
+## .NET / Visual Studio / Rider
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+publish/
+artifacts/
+
+## SoundFonts and local user media (not committed)
+*.sf2
+*.sf3
+*.gp
+*.gp3
+*.gp4
+*.gp5
+*.gpx
+*.mp3
+*.flac
+*.ogg
+*.wav
+!testdata/**/*.wav
+
+## OS
+.DS_Store
+Thumbs.db

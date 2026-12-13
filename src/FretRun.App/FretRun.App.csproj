@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <Description>FretRun desktop application built with Avalonia UI and SkiaSharp.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
+    <ProjectReference Include="..\FretRun.Import\FretRun.Import.csproj" />
+    <ProjectReference Include="..\FretRun.Dsp\FretRun.Dsp.csproj" />
+    <ProjectReference Include="..\FretRun.Audio\FretRun.Audio.csproj" />
+    <ProjectReference Include="..\FretRun.Synth\FretRun.Synth.csproj" />
+    <ProjectReference Include="..\FretRun.Engine\FretRun.Engine.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Skia" Version="12.2.1" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\charts\**\*.*">
+      <Link>charts\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

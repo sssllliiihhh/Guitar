@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Real-time guitar DSP: onset detection, YIN/MPM pitch, chord verification, tuner.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
+  </ItemGroup>
+</Project>

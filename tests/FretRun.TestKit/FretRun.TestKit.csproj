@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Synthetic guitar (Karplus-Strong), distortion/noise generators, and alphaTex test fixtures.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\FretRun.Core\FretRun.Core.csproj" />
+    <ProjectReference Include="..\..\src\FretRun.Import\FretRun.Import.csproj" />
+  </ItemGroup>
+</Project>

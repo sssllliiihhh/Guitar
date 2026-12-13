@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>Benchmark and CI quality gate for guitar DSP accuracy, recall, and latency.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\FretRun.Core\FretRun.Core.csproj" />
+    <ProjectReference Include="..\..\src\FretRun.Dsp\FretRun.Dsp.csproj" />
+    <ProjectReference Include="..\..\src\FretRun.Import\FretRun.Import.csproj" />
+    <ProjectReference Include="..\..\tests\FretRun.TestKit\FretRun.TestKit.csproj" />
+  </ItemGroup>
+</Project>

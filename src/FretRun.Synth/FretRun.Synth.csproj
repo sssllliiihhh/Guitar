@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>SoundFont backing track synthesizer (MeltySynth) and click metronome.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MeltySynth" Version="2.4.1" />
+  </ItemGroup>
+</Project>

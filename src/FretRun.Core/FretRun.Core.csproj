@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Domain model, timing, judge, scoring, and difficulty generation for FretRun.</Description>
+  </PropertyGroup>
+</Project>

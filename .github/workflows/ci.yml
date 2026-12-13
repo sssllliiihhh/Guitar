@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest ]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore FretRun.sln
+
+      - name: Build (Release)
+        run: dotnet build FretRun.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test FretRun.sln -c Release --no-build --verbosity normal
+
+      - name: DSP Benchmark gate
+        run: dotnet run --project tools/FretRun.DspBench/FretRun.DspBench.csproj -c Release --no-build -- --ci

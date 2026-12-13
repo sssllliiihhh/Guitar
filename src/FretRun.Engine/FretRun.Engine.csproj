@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Game session orchestrator connecting Audio, DSP, Judge, and Synth.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
+    <ProjectReference Include="..\FretRun.Import\FretRun.Import.csproj" />
+    <ProjectReference Include="..\FretRun.Dsp\FretRun.Dsp.csproj" />
+    <ProjectReference Include="..\FretRun.Audio\FretRun.Audio.csproj" />
+    <ProjectReference Include="..\FretRun.Synth\FretRun.Synth.csproj" />
+  </ItemGroup>
+</Project>
