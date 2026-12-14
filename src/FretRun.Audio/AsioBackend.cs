@@ -88,25 +88,70 @@ public sealed class AsioBackend : IAudioBackend
             ? config.DeviceId
             : drivers[0];
 
-        _asio = new AsioOut(driverName);
-        _processor = processor;
-        _sampleRate = config.SampleRate > 0 ? config.SampleRate : 48000;
-        _inputChannelCount = Math.Max(1, Math.Min(_asio.DriverInputChannelCount, 8));
-        _selectedInputChannel = Math.Clamp(config.InputChannel, 0, _inputChannelCount - 1);
-        _samplePos = 0;
-        Volatile.Write(ref _outWrite, 0);
-        Volatile.Write(ref _outRead, 0);
+        try
+        {
+            _asio = new AsioOut(driverName);
+            _processor = processor;
 
-        int maxFrames = Math.Max(4096, _asio.FramesPerBuffer * 2);
-        _interleavedIn = new float[maxFrames * _inputChannelCount];
-        _monoIn = new float[maxFrames];
+            int driverInputs = _asio.DriverInputChannelCount;
+            if (driverInputs <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"ASIO driver '{driverName}' reports 0 input channels. Check that the input device is enabled in the ASIO control panel.");
+            }
 
-        var outProvider = new AsioOutputProvider(this, _sampleRate);
-        _asio.AudioAvailable += OnAsioAudioAvailable;
-        _asio.InitRecordAndPlayback(outProvider.ToWaveProvider(), _inputChannelCount, _sampleRate);
-        _reportedLatencyMs = (_asio.FramesPerBuffer * 1000.0) / _sampleRate;
-        _isRunning = true;
-        _asio.Play();
+            _sampleRate = SelectSupportedSampleRate(_asio, config.SampleRate > 0 ? config.SampleRate : 48000);
+            _inputChannelCount = Math.Min(driverInputs, 8);
+            _selectedInputChannel = Math.Clamp(config.InputChannel, 0, _inputChannelCount - 1);
+            _samplePos = 0;
+            Volatile.Write(ref _outWrite, 0);
+            Volatile.Write(ref _outRead, 0);
+
+            IWaveProvider? outProvider = _asio.DriverOutputChannelCount >= 2
+                ? new AsioOutputProvider(this, _sampleRate).ToWaveProvider()
+                : null;
+            _asio.AudioAvailable += OnAsioAudioAvailable;
+            _asio.InitRecordAndPlayback(outProvider, _inputChannelCount, _sampleRate);
+
+            int framesPerBuffer = _asio.FramesPerBuffer;
+            int maxFrames = Math.Max(4096, framesPerBuffer * 2);
+            _interleavedIn = new float[maxFrames * _inputChannelCount];
+            _monoIn = new float[maxFrames];
+            _reportedLatencyMs = (framesPerBuffer * 1000.0) / _sampleRate;
+
+            _isRunning = true;
+            _asio.Play();
+        }
+        catch
+        {
+            Stop();
+            throw;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static int SelectSupportedSampleRate(AsioOut asio, int preferred)
+    {
+        int[] candidates = preferred is 48000 or 44100
+            ? [preferred, preferred == 48000 ? 44100 : 48000]
+            : [preferred, 48000, 44100];
+
+        foreach (int sr in candidates)
+        {
+            try
+            {
+                if (asio.IsSampleRateSupported(sr))
+                {
+                    return sr;
+                }
+            }
+            catch
+            {
+                // Ignore and try next candidate.
+            }
+        }
+
+        return preferred;
     }
 
     // RT-SAFE: zero heap allocations, zero locks.
@@ -168,6 +213,47 @@ public sealed class AsioBackend : IAudioBackend
 
         Volatile.Write(ref _outRead, (r + count) & OutRingMask);
         return count;
+    }
+
+    public bool ShowControlPanel()
+    {
+        if (!OperatingSystem.IsWindows() || _asio is null)
+        {
+            return false;
+        }
+
+        _asio.ShowControlPanel();
+        return true;
+    }
+
+    public static IDisposable OpenControlPanel(string? deviceId)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("ASIO control panel is only supported on Windows.");
+        }
+
+        string[] drivers = AsioOut.GetDriverNames();
+        if (drivers.Length == 0)
+        {
+            throw new InvalidOperationException("No ASIO audio drivers found on this machine.");
+        }
+
+        string driverName = !string.IsNullOrWhiteSpace(deviceId) && drivers.Contains(deviceId)
+            ? deviceId
+            : drivers[0];
+
+        var asio = new AsioOut(driverName);
+        try
+        {
+            asio.ShowControlPanel();
+            return asio;
+        }
+        catch
+        {
+            asio.Dispose();
+            throw;
+        }
     }
 
     public void Stop()

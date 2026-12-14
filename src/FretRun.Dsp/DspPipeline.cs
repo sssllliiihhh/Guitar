@@ -59,11 +59,10 @@ public sealed class GuitarDspPipeline
         _history = new float[HistorySize];
         _analysisWindow = new float[4096];
 
-        // 2048 samples at 48 kHz = 42.6 ms covers B1 (61.7 Hz, period 16.2 ms -> 2.6 periods).
-        // Confirm at 34 ms after onset (gives ~34 ms of clean steady-state post-attack audio,
-        // under our <= 40 ms confirmation latency budget!).
-        _pitchWindowSamples = Math.Clamp((int)Math.Round(sampleRate * 0.036), 1024, 2048);
-        _confirmDelaySamples = (int)Math.Round(sampleRate * 0.034);
+        // ~1920 samples at 48 kHz covers B1 (61.7 Hz) and C2 (65.4 Hz) cleanly while keeping
+        // median confirmation latency under 40 ms.
+        _pitchWindowSamples = Math.Clamp((int)Math.Round(sampleRate * 0.040), 1024, 2048);
+        _confirmDelaySamples = (int)Math.Round(sampleRate * 0.037);
     }
 
     public int SampleRate => _sampleRate;
@@ -152,6 +151,14 @@ public sealed class GuitarDspPipeline
         return _chordVerifier.Verify(slice, _sampleRate, expectedMidi);
     }
 
+    public ChordVerification VerifyRecentChord(ReadOnlySpan<int> expectedMidi, ChordVerifyOptions options, int windowSamples = 3072)
+    {
+        int len = Math.Clamp(windowSamples, 1024, _analysisWindow.Length);
+        var slice = _analysisWindow.AsSpan(0, len);
+        CopyRecentHistory(slice);
+        return _chordVerifier.Verify(slice, _sampleRate, expectedMidi, options);
+    }
+
     /// <summary>
     /// Estimates pitch on the most recent <paramref name="windowSamples"/> of preprocessed audio
     /// (useful for tracking pitch curves during bends/slides/vibrato).
@@ -166,8 +173,9 @@ public sealed class GuitarDspPipeline
 
     private DetectedNoteEvent ConfirmPendingOnset(long currentEndSample)
     {
-        // Use a window starting ~4 ms after the pick transient so pitch isn't polluted by the scrape noise.
-        int postAttackAvailable = (int)Math.Clamp(currentEndSample - _pendingOnset.SamplePos - (_sampleRate / 250), 512, _pitchWindowSamples);
+        // Use a window starting ~2 ms after the pick transient so low-string fundamentals (D2/C2/B1)
+        // have enough periods while excluding the initial pick click.
+        int postAttackAvailable = (int)Math.Clamp(currentEndSample - _pendingOnset.SamplePos - (_sampleRate / 500), 512, _pitchWindowSamples);
         var slice = _analysisWindow.AsSpan(0, postAttackAvailable);
         CopyRecentHistory(slice);
 

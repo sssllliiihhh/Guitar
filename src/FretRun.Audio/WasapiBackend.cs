@@ -70,14 +70,27 @@ public sealed class WasapiBackend : IAudioBackend
             {
                 try
                 {
-                    var fmt = dev.AudioClient.MixFormat;
+                    int channels = 2;
+                    int sampleRate = 48000;
+                    try
+                    {
+                        var fmt = dev.AudioClient.MixFormat;
+                        channels = Math.Max(1, fmt.Channels);
+                        sampleRate = fmt.SampleRate > 0 ? fmt.SampleRate : 48000;
+                    }
+                    catch
+                    {
+                        // Keep the device listed even if MixFormat cannot be queried right now
+                        // (e.g. device temporarily held in exclusive mode by another app).
+                    }
+
                     devices.Add(new AudioDeviceInfo(
                         dev.ID,
                         dev.FriendlyName,
                         BackendType,
-                        fmt.Channels,
+                        channels,
                         2,
-                        fmt.SampleRate,
+                        sampleRate,
                         dev.ID == defaultId));
                 }
                 catch
@@ -108,9 +121,7 @@ public sealed class WasapiBackend : IAudioBackend
         Stop();
 
         using var enumerator = new MMDeviceEnumerator();
-        MMDevice captureDevice = string.IsNullOrWhiteSpace(config.DeviceId)
-            ? enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia)
-            : enumerator.GetDevice(config.DeviceId);
+        MMDevice captureDevice = ResolveCaptureDevice(enumerator, config.DeviceId);
 
         int latencyMs = Math.Clamp((int)Math.Ceiling(config.BufferFrames * 1000.0 / Math.Max(8000, config.SampleRate)), 4, 40);
         var shareMode = _exclusive ? AudioClientShareMode.Exclusive : AudioClientShareMode.Shared;
@@ -119,6 +130,19 @@ public sealed class WasapiBackend : IAudioBackend
         {
             ShareMode = shareMode
         };
+
+        if (_exclusive)
+        {
+            var exclusiveFormat = FindSupportedExclusiveFormat(captureDevice, _capture.WaveFormat, config.SampleRate);
+            if (exclusiveFormat is not null)
+            {
+                _capture.WaveFormat = exclusiveFormat;
+            }
+            else
+            {
+                _capture.ShareMode = AudioClientShareMode.Shared;
+            }
+        }
 
         _captureFormat = _capture.WaveFormat;
         _sampleRate = _captureFormat.SampleRate;
@@ -187,18 +211,101 @@ public sealed class WasapiBackend : IAudioBackend
         WriteRing(_captureTemp.AsSpan(0, frames));
     }
 
+    private static readonly Guid IeeeFloatSubFormat = new("00000003-0000-0010-8000-00aa00389b71");
+
+    [SupportedOSPlatform("windows")]
+    private static MMDevice ResolveCaptureDevice(MMDeviceEnumerator enumerator, string? deviceId)
+    {
+        if (!string.IsNullOrWhiteSpace(deviceId))
+        {
+            try
+            {
+                var dev = enumerator.GetDevice(deviceId);
+                if (dev.DataFlow == DataFlow.Capture && dev.State == DeviceState.Active)
+                {
+                    return dev;
+                }
+
+                dev.Dispose();
+            }
+            catch
+            {
+                // Device ID may belong to another backend (e.g. ASIO) or an unplugged USB port.
+            }
+        }
+
+        return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static WaveFormat? FindSupportedExclusiveFormat(MMDevice device, WaveFormat mixFormat, int requestedSampleRate)
+    {
+        int mixRate = mixFormat.SampleRate > 0 ? mixFormat.SampleRate : 48000;
+        int mixChannels = Math.Max(1, mixFormat.Channels);
+        int[] rates = requestedSampleRate > 0 && requestedSampleRate != mixRate
+            ? [requestedSampleRate, mixRate, 48000, 44100]
+            : [mixRate, 48000, 44100];
+        int[] channelCounts = mixChannels == 2 ? [2, 1] : [mixChannels, 2, 1];
+
+        foreach (int sr in rates)
+        {
+            foreach (int ch in channelCounts)
+            {
+                WaveFormat[] candidates =
+                [
+                    new WaveFormat(sr, 24, ch),
+                    new WaveFormat(sr, 16, ch),
+                    WaveFormat.CreateIeeeFloatWaveFormat(sr, ch)
+                ];
+
+                foreach (var candidate in candidates)
+                {
+                    try
+                    {
+                        if (device.AudioClient.IsFormatSupported(AudioClientShareMode.Exclusive, candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                    catch
+                    {
+                        // Try next format.
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static int DecodeSelectedChannel(byte[] buffer, int bytesRecorded, WaveFormat fmt, int channel, float[] dest)
     {
         int chCount = Math.Max(1, fmt.Channels);
         int ch = Math.Clamp(channel, 0, chCount - 1);
 
-        if (fmt.Encoding == WaveFormatEncoding.IeeeFloat || (fmt.Encoding == WaveFormatEncoding.Extensible && fmt.BitsPerSample == 32))
+        bool isFloat = fmt.Encoding == WaveFormatEncoding.IeeeFloat
+            || (fmt is WaveFormatExtensible ext && ext.SubFormat == IeeeFloatSubFormat);
+
+        if (isFloat && fmt.BitsPerSample == 32)
         {
             var floats = MemoryMarshal.Cast<byte, float>(buffer.AsSpan(0, bytesRecorded));
             int frames = Math.Min(floats.Length / chCount, dest.Length);
             for (int i = 0; i < frames; i++)
             {
                 dest[i] = floats[i * chCount + ch];
+            }
+
+            return frames;
+        }
+
+        if (fmt.BitsPerSample == 32)
+        {
+            var ints = MemoryMarshal.Cast<byte, int>(buffer.AsSpan(0, bytesRecorded));
+            int frames = Math.Min(ints.Length / chCount, dest.Length);
+            const float inv32 = 1f / 2147483648f;
+            for (int i = 0; i < frames; i++)
+            {
+                dest[i] = ints[i * chCount + ch] * inv32;
             }
 
             return frames;

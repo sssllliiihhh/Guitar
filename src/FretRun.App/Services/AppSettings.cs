@@ -31,6 +31,7 @@ public sealed class AppSettings
     public bool GuitarMonitoringEnabled { get; set; } = true;
     public float GuitarMonitorVolume { get; set; } = 0.85f;
     public bool AutoTuneBeforeSong { get; set; } = true;
+    public string? PlayerTuningName { get; set; }
 
     public AudioConfig ToAudioConfig() => new(
         AudioBackend,
@@ -44,11 +45,15 @@ public sealed class AppSettings
     public JudgeOptions ToJudgeOptions()
     {
         var baseOpt = JudgeOptions.FromPreset(TimingPreset);
+        Tuning? playerTuning = !string.IsNullOrWhiteSpace(PlayerTuningName)
+            ? Tuning.Presets.FirstOrDefault(t => string.Equals(t.Name, PlayerTuningName, StringComparison.OrdinalIgnoreCase))
+            : null;
         return baseOpt with
         {
             WaitMode = WaitMode,
             ForgiveOctaveErrors = ForgiveOctaves || baseOpt.ForgiveOctaveErrors,
-            InputLatencyOffsetMs = InputLatencyOffsetMs
+            InputLatencyOffsetMs = InputLatencyOffsetMs,
+            PlayerTuning = baseOpt.ForgiveWrongTuning ? playerTuning : null
         };
     }
 }

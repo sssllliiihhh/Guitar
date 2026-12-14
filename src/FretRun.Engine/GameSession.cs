@@ -315,6 +315,7 @@ public sealed class GameSession : IDisposable
         try
         {
             _pendingChordIdx = -1;
+            _deadNoteConsumedOnsetSample = -1;
             _inputRing.Clear();
             _dsp.Reset();
             _amp.Reset();
@@ -417,7 +418,21 @@ public sealed class GameSession : IDisposable
             double onsetSongTime = MapSampleToSongSeconds(onset.SamplePos, dspSamplePos + hop.Length, songTimeSec);
             double compSec = onsetSongTime - (_config.Judge.InputLatencyOffsetMs / 1000.0);
             int candIdx = _judge.FindCandidateIndex(compSec, includeChords: true);
-            if (candIdx >= 0 && _activeEvents[candIdx].IsChord)
+            if (candIdx >= 0 && _activeEvents[candIdx].IsDeadNoteEvent)
+            {
+                if (_pendingChordIdx >= 0 && _pendingChordIdx != candIdx)
+                {
+                    VerifyPendingChord();
+                }
+
+                var deadEv = _judge.EvaluateDeadNoteHit(onsetSongTime, candIdx);
+                if (deadEv.HasValue)
+                {
+                    _deadNoteConsumedOnsetSample = onset.SamplePos;
+                    _eventChannel.Writer.TryWrite(deadEv.Value);
+                }
+            }
+            else if (candIdx >= 0 && _activeEvents[candIdx].IsChord)
             {
                 // If another chord was still pending verification (fast repeated chord strums),
                 // verify it immediately before switching to the new chord so it is never dropped!
@@ -438,6 +453,28 @@ public sealed class GameSession : IDisposable
                 }
             }
         }
+        else if (_dsp.OnsetDetector.HasSoftPercussivePeak)
+        {
+            var softOnset = _dsp.OnsetDetector.SoftPercussivePeak;
+            double onsetSongTime = MapSampleToSongSeconds(softOnset.SamplePos, dspSamplePos + hop.Length, songTimeSec);
+            double compSec = onsetSongTime - (_config.Judge.InputLatencyOffsetMs / 1000.0);
+            int candIdx = _judge.FindCandidateIndex(compSec, includeChords: true);
+            if (candIdx >= 0 && _activeEvents[candIdx].IsDeadNoteEvent)
+            {
+                if (_pendingChordIdx >= 0 && _pendingChordIdx != candIdx)
+                {
+                    VerifyPendingChord();
+                }
+
+                var deadEv = _judge.EvaluateDeadNoteHit(onsetSongTime, candIdx);
+                if (deadEv.HasValue)
+                {
+                    _dsp.OnsetDetector.AcknowledgeOnset(softOnset.SamplePos);
+                    _deadNoteConsumedOnsetSample = softOnset.SamplePos;
+                    _eventChannel.Writer.TryWrite(deadEv.Value);
+                }
+            }
+        }
 
         // Check pending chord verification maturation.
         if (_pendingChordIdx >= 0 && (dspSamplePos + hop.Length) >= _pendingChordVerifyAtSample)
@@ -446,7 +483,7 @@ public sealed class GameSession : IDisposable
         }
 
         // Confirmed monophonic note evaluation.
-        if (hasConfirmed)
+        if (hasConfirmed && confirmed.OnsetSamplePos != _deadNoteConsumedOnsetSample)
         {
             double onsetSongTime = MapSampleToSongSeconds(confirmed.OnsetSamplePos, dspSamplePos + hop.Length, songTimeSec);
             double compSec = onsetSongTime - (_config.Judge.InputLatencyOffsetMs / 1000.0);
@@ -505,6 +542,7 @@ public sealed class GameSession : IDisposable
     private int _pendingChordIdx = -1;
     private double _pendingChordOnsetSongSec;
     private long _pendingChordVerifyAtSample;
+    private long _deadNoteConsumedOnsetSample = -1;
 
     private void VerifyPendingChord()
     {
@@ -515,13 +553,98 @@ public sealed class GameSession : IDisposable
         }
 
         var chordEv = _activeEvents[_pendingChordIdx];
-        Span<int> expectedMidi = stackalloc int[Math.Min(chordEv.Notes.Length, 12)];
-        for (int i = 0; i < expectedMidi.Length; i++)
+        if (chordEv.IsDeadNoteEvent)
         {
-            expectedMidi[i] = chordEv.Notes[i].Midi;
+            var deadEv = _judge.EvaluateDeadNoteHit(_pendingChordOnsetSongSec, _pendingChordIdx);
+            if (deadEv.HasValue)
+            {
+                _eventChannel.Writer.TryWrite(deadEv.Value);
+            }
+
+            _pendingChordIdx = -1;
+            return;
         }
 
+        // Exclude muted ('x') strings in mixed chords (e.g. octave shapes like 5-x-7) so
+        // ChordVerifier only checks pitched strings.
+        Span<int> pitchedIndices = stackalloc int[Math.Min(chordEv.Notes.Length, 12)];
+        Span<int> expectedMidiBuf = stackalloc int[Math.Min(chordEv.Notes.Length, 12)];
+        int pitchedCount = 0;
+        for (int i = 0; i < chordEv.Notes.Length && pitchedCount < expectedMidiBuf.Length; i++)
+        {
+            if (!chordEv.Notes[i].IsDeadNote)
+            {
+                pitchedIndices[pitchedCount] = i;
+                expectedMidiBuf[pitchedCount] = chordEv.Notes[i].Midi;
+                pitchedCount++;
+            }
+        }
+
+        var expectedMidi = expectedMidiBuf[..pitchedCount];
         var ver = _dsp.VerifyRecentChord(expectedMidi, windowSamples: 3072);
+        if (!ver.IsMatch && _judge.Options.ForgiveWrongTuning)
+        {
+            var relaxed = ChordVerifyOptions.Relaxed;
+            var relaxedNative = _dsp.VerifyRecentChord(expectedMidi, relaxed, windowSamples: 3072);
+            if (relaxedNative.IsMatch)
+            {
+                ver = relaxedNative;
+            }
+            else
+            {
+                Span<int> altMidi = stackalloc int[expectedMidi.Length];
+                var candidates = _judge.GetCandidateAlternateTunings();
+                ChordVerification bestAlt = ver;
+                Tuning? bestTuning = null;
+
+                for (int t = 0; t < candidates.Count; t++)
+                {
+                    var tuning = candidates[t];
+                    bool hasDifferent = false;
+                    for (int i = 0; i < expectedMidi.Length; i++)
+                    {
+                        var note = chordEv.Notes[pitchedIndices[i]];
+                        if (_judge.TryGetTuningMidi(tuning, note, out int mapped))
+                        {
+                            altMidi[i] = mapped;
+                            hasDifferent = true;
+                        }
+                        else
+                        {
+                            altMidi[i] = expectedMidi[i];
+                        }
+                    }
+
+                    if (!hasDifferent)
+                    {
+                        continue;
+                    }
+
+                    var altVer = _dsp.VerifyRecentChord(altMidi, relaxed, windowSamples: 3072);
+                    if (altVer.IsMatch && (!bestAlt.IsMatch || altVer.Score > bestAlt.Score))
+                    {
+                        bestAlt = altVer;
+                        bestTuning = tuning;
+                    }
+                }
+
+                if (bestAlt.IsMatch && bestTuning is not null)
+                {
+                    _judge.RecordMatchedTuning(bestTuning);
+                    ver = bestAlt;
+                }
+                else if (chordEv.Notes.Length <= 3)
+                {
+                    // Fallback for heavily palm-muted or root-dominant power chords/dyads in Beginner/Normal.
+                    var pitch = _dsp.EstimateRecentPitch(2048);
+                    if (pitch.Hz > 0f && pitch.Confidence >= 0.65f && _judge.IsEventPitchMatch(pitch.Hz, chordEv))
+                    {
+                        ver = new ChordVerification(pitch.Confidence, 1, expectedMidi.Length, 0f, true);
+                    }
+                }
+            }
+        }
+
         var judgeEv = _judge.EvaluateChordHit(_pendingChordOnsetSongSec, _pendingChordIdx, ver);
         if (judgeEv.HasValue)
         {

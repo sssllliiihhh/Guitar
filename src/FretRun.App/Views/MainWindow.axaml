@@ -654,20 +654,28 @@
               <StackPanel Spacing="12">
                 <TextBlock Text="Аудиоинтерфейс" FontSize="19" FontWeight="Bold" Margin="0,0,0,6" />
                 <TextBlock Text="Драйвер" Foreground="{StaticResource Muted}" />
-                <ComboBox ItemsSource="{Binding AvailableBackends}" SelectedItem="{Binding SelectedAudioBackend}" HorizontalAlignment="Stretch" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <ComboBox ItemsSource="{Binding AvailableBackends}" SelectedItem="{Binding SelectedAudioBackend}" HorizontalAlignment="Stretch" />
+                  <Button Grid.Column="1" Content="Панель ASIO" Command="{Binding OpenAsioControlPanelCommand}" IsVisible="{Binding IsAsioBackendSelected}" />
+                </Grid>
                 <TextBlock Text="Устройство ввода" Foreground="{StaticResource Muted}" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                   <ComboBox ItemsSource="{Binding AudioDevices}" SelectedItem="{Binding SelectedAudioDevice}" HorizontalAlignment="Stretch">
                     <ComboBox.ItemTemplate>
                       <DataTemplate x:DataType="core:AudioDeviceInfo">
-                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+                        <TextBlock TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}">
+                          <Run Text="{Binding Name}" />
+                          <Run Text=" (" Foreground="{StaticResource Muted}" />
+                          <Run Text="{Binding MaxInputChannels}" Foreground="{StaticResource Muted}" />
+                          <Run Text=" кан.)" Foreground="{StaticResource Muted}" />
+                        </TextBlock>
                       </DataTemplate>
                     </ComboBox.ItemTemplate>
                   </ComboBox>
                   <Button Grid.Column="1" Content="Обновить" Command="{Binding RefreshDevicesCommand}" />
                 </Grid>
                 <Grid ColumnDefinitions="*,Auto">
-                  <TextBlock Text="Входной канал (0 = In1, 1 = In2)" VerticalAlignment="Center" />
+                  <TextBlock Text="Входной канал (0 = In1 / Mic, 1 = In2 / Inst)" VerticalAlignment="Center" />
                   <NumericUpDown Grid.Column="1" Minimum="0" Maximum="15" Value="{Binding InputChannel}" Width="104" />
                 </Grid>
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="10">
@@ -690,7 +698,13 @@
                 <TextBlock Text="Игра и громкость" FontSize="19" FontWeight="Bold" Margin="0,0,0,6" />
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock Text="Точность попадания" VerticalAlignment="Center" />
-                  <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableTimingPresets}" SelectedItem="{Binding SelectedTimingPreset}" Width="148" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableTimingPresets}" SelectedItem="{Binding SelectedTimingPreset}" Width="168"
+                            ToolTip.Tip="В режимах Beginner и Normal засчитываются ноты, сыгранные в другом строе (например, E Standard для песен в Drop D)." />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="Строй моей гитары" VerticalAlignment="Center" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding AvailablePlayerTunings}" SelectedItem="{Binding SelectedPlayerTuning}" Width="168"
+                            ToolTip.Tip="Авто — автоопределение в Beginner/Normal; явный строй сразу фиксируется и пропускает авто-тюнер перед песней." />
                 </Grid>
                 <CheckBox Content="Прощать ошибку на октаву" IsChecked="{Binding ForgiveOctaves}" />
                 <Border Height="1" Background="{StaticResource Line}" />

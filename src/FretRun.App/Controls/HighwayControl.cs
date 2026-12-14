@@ -461,8 +461,8 @@ public sealed class HighwayControl : Control
                     _ => baseCol
                 };
 
-                // Sustain tail
-                if (note.DurationSec > 0.22)
+                // Sustain tail (dead notes are percussive and have no sustain)
+                if (!note.IsDeadNote && note.DurationSec > 0.22)
                 {
                     float tailLen = (float)(note.DurationSec * pps) - pillW * 0.4f;
                     if (tailLen > 6f)
@@ -474,13 +474,25 @@ public sealed class HighwayControl : Control
 
                 // Note pill
                 var pillRect = new SKRect(x - pillW * 0.5f, y - pillH * 0.5f, x + pillW * 0.5f, y + pillH * 0.5f);
-                res.NoteFillPaint.Color = fillCol;
+                res.NoteFillPaint.Color = note.IsDeadNote && grade is null
+                    ? new SKColor(0x1E, 0x29, 0x3B)
+                    : fillCol;
                 canvas.DrawRoundRect(pillRect, 7f, 7f, res.NoteFillPaint);
-                canvas.DrawRoundRect(pillRect, 7f, 7f, res.NoteBorderPaint);
+                if (note.IsDeadNote && grade is null)
+                {
+                    var prevBorder = res.NoteBorderPaint.Color;
+                    res.NoteBorderPaint.Color = baseCol;
+                    canvas.DrawRoundRect(pillRect, 7f, 7f, res.NoteBorderPaint);
+                    res.NoteBorderPaint.Color = prevBorder;
+                }
+                else
+                {
+                    canvas.DrawRoundRect(pillRect, 7f, 7f, res.NoteBorderPaint);
+                }
 
-                // Fret number
-                res.FretTextPaint.Color = SKColors.White;
-                canvas.DrawText(note.Fret.ToString(), x, y + 5.5f, SKTextAlign.Center, res.FretFont, res.FretTextPaint);
+                // Fret number or 'X' for dead/muted notes
+                res.FretTextPaint.Color = note.IsDeadNote && grade is null ? baseCol : SKColors.White;
+                canvas.DrawText(note.IsDeadNote ? "X" : note.Fret.ToString(), x, y + 5.5f, SKTextAlign.Center, res.FretFont, res.FretTextPaint);
 
                 // Technique indicator badge
                 string? techBadge = FormatTechniqueBadge(note);
@@ -560,12 +572,13 @@ public sealed class HighwayControl : Control
                     int fret = Math.Clamp(note.Fret, 0, visibleFrets);
                     float cx = fret == 0 ? nutX - 16f : nutX + (fret - 0.5f) * fretStep;
                     float cy = innerTop + (stringCount - 1 - note.StringIndex) * strStep;
+                    var strCol = StringColors[note.StringIndex % StringColors.Length];
 
-                    res.NoteFillPaint.Color = StringColors[note.StringIndex % StringColors.Length];
+                    res.NoteFillPaint.Color = note.IsDeadNote ? new SKColor(0x1E, 0x29, 0x3B) : strCol;
                     canvas.DrawCircle(cx, cy, 9.5f, res.NoteFillPaint);
                     canvas.DrawCircle(cx, cy, 9.5f, res.NoteBorderPaint);
-                    res.FretTextPaint.Color = SKColors.White;
-                    canvas.DrawText(note.Fret.ToString(), cx, cy + 4f, SKTextAlign.Center, res.TinyFont, res.FretTextPaint);
+                    res.FretTextPaint.Color = note.IsDeadNote ? strCol : SKColors.White;
+                    canvas.DrawText(note.IsDeadNote ? "X" : note.Fret.ToString(), cx, cy + 4f, SKTextAlign.Center, res.TinyFont, res.FretTextPaint);
                 }
             }
         }

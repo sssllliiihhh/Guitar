@@ -9,11 +9,28 @@ namespace FretRun.Core;
 /// </summary>
 public sealed class Judge
 {
+    private static readonly Tuning[] AlternateTunings =
+    [
+        Tuning.EStandard,
+        Tuning.DropD,
+        Tuning.EbStandard,
+        Tuning.DStandard,
+        Tuning.DropDb,
+        Tuning.DropC,
+        new([37, 42, 47, 52, 56, 61], 0, "C# Standard"),
+        new([36, 41, 46, 51, 55, 60], 0, "C Standard"),
+        new([35, 42, 47, 52, 56, 61], 0, "Drop B"),
+        Tuning.OpenG,
+        Tuning.Dadgad
+    ];
+
     private readonly Song _song;
     private readonly IReadOnlyList<ChartEvent> _events;
     private readonly JudgeOptions _options;
     private readonly bool[] _judged;
     private readonly HitGrade?[] _grades;
+    private readonly int[] _tuningVotes = new int[AlternateTunings.Length];
+    private Tuning? _detectedPlayerTuning;
 
     private int _score;
     private int _combo;
@@ -33,6 +50,7 @@ public sealed class Judge
         _options = options ?? new JudgeOptions();
         _judged = new bool[_events.Count];
         _grades = new HitGrade?[_events.Count];
+        _detectedPlayerTuning = _options.PlayerTuning;
     }
 
     public int Score => _score;
@@ -42,6 +60,7 @@ public sealed class Judge
     public int ExtraOnsets => _extraOnsets;
     public IReadOnlyList<ChartEvent> ActiveEvents => _events;
     public JudgeOptions Options => _options;
+    public Tuning? DetectedPlayerTuning => _detectedPlayerTuning;
 
     public static int ComputeMultiplier(int combo) => combo switch
     {
@@ -156,6 +175,12 @@ public sealed class Judge
         var target = _events[candidateIdx];
         double timingErrMs = _options.WaitMode ? 0.0 : (compensatedSec - target.TimeSec) * 1000.0;
 
+        if (target.IsDeadNoteEvent)
+        {
+            HitGrade deadGrade = _options.WaitMode ? HitGrade.Perfect : GradeTiming(Math.Abs(timingErrMs));
+            return RecordResult(candidateIdx, deadGrade, timingErrMs, null, techniqueFeedback ?? "X");
+        }
+
         if (detectedHz <= 0f || confidence <= 0f)
         {
             if (_options.WaitMode)
@@ -167,7 +192,7 @@ public sealed class Judge
         }
 
         int detectedMidi = (int)Math.Round(MusicTheory.HzToMidi(detectedHz));
-        bool pitchOk = IsPitchMatch(detectedHz, target.PrimaryMidi);
+        bool pitchOk = IsEventPitchMatch(detectedHz, target);
 
         if (!pitchOk)
         {
@@ -182,6 +207,32 @@ public sealed class Judge
 
         HitGrade grade = _options.WaitMode ? HitGrade.Perfect : GradeTiming(Math.Abs(timingErrMs));
         return RecordResult(candidateIdx, grade, timingErrMs, detectedMidi, techniqueFeedback);
+    }
+
+    /// <summary>
+    /// Evaluates a percussive dead/muted note ('x') or muted strum ('x-x-x') purely by onset timing.
+    /// </summary>
+    public JudgeEvent? EvaluateDeadNoteHit(
+        double onsetSongSeconds,
+        int targetEventIndex,
+        string? techniqueFeedback = "X")
+    {
+        if ((uint)targetEventIndex >= (uint)_events.Count || _judged[targetEventIndex])
+        {
+            return null;
+        }
+
+        var target = _events[targetEventIndex];
+        double compensatedSec = onsetSongSeconds - (_options.InputLatencyOffsetMs / 1000.0);
+        double timingErrMs = _options.WaitMode ? 0.0 : (compensatedSec - target.TimeSec) * 1000.0;
+
+        if (!_options.WaitMode && Math.Abs(timingErrMs) > _options.OkWindowMs)
+        {
+            return null;
+        }
+
+        HitGrade grade = _options.WaitMode ? HitGrade.Perfect : GradeTiming(Math.Abs(timingErrMs));
+        return RecordResult(targetEventIndex, grade, timingErrMs, null, techniqueFeedback);
     }
 
     /// <summary>
@@ -379,6 +430,107 @@ public sealed class Judge
             measures,
             sections,
             weakest);
+    }
+
+    public bool TryGetTuningMidi(Tuning tuning, ChartNote note, out int mappedMidi)
+    {
+        if (_song.Tuning.StringCount == tuning.StringCount
+            && (uint)note.StringIndex < (uint)tuning.StringCount
+            && note.Fret >= 0)
+        {
+            mappedMidi = tuning.GetMidi(note.StringIndex, note.Fret);
+            return mappedMidi != note.Midi;
+        }
+
+        mappedMidi = note.Midi;
+        return false;
+    }
+
+    public bool TryGetStandardTuningMidi(ChartNote note, out int standardMidi) =>
+        TryGetTuningMidi(Tuning.EStandard, note, out standardMidi);
+
+    public IReadOnlyList<Tuning> GetCandidateAlternateTunings()
+    {
+        if (!_options.ForgiveWrongTuning || _song.Tuning.StringCount != Tuning.EStandard.StringCount)
+        {
+            return [];
+        }
+
+        if (_detectedPlayerTuning is not null)
+        {
+            return ReferenceEquals(_detectedPlayerTuning, Tuning.EStandard)
+                ? [Tuning.EStandard]
+                : [_detectedPlayerTuning, Tuning.EStandard];
+        }
+
+        return AlternateTunings;
+    }
+
+    public void RecordMatchedTuning(Tuning tuning)
+    {
+        for (int i = 0; i < AlternateTunings.Length; i++)
+        {
+            if (ReferenceEquals(AlternateTunings[i], tuning))
+            {
+                _tuningVotes[i]++;
+                if (_tuningVotes[i] >= 2)
+                {
+                    _detectedPlayerTuning = tuning;
+                }
+
+                break;
+            }
+        }
+    }
+
+    public bool IsEventPitchMatch(float detectedHz, ChartEvent target)
+    {
+        if (IsPitchMatch(detectedHz, target.PrimaryMidi))
+        {
+            return true;
+        }
+
+        if (!_options.ForgiveWrongTuning || target.Notes.Length == 0)
+        {
+            return false;
+        }
+
+        var primary = target.Notes[0];
+
+        if (_detectedPlayerTuning is not null
+            && TryGetTuningMidi(_detectedPlayerTuning, primary, out int lockedMidi)
+            && IsPitchMatch(detectedHz, lockedMidi))
+        {
+            return true;
+        }
+
+        if (TryGetStandardTuningMidi(primary, out int standardMidi)
+            && IsPitchMatch(detectedHz, standardMidi))
+        {
+            RecordMatchedTuning(Tuning.EStandard);
+            return true;
+        }
+
+        if (_detectedPlayerTuning is null)
+        {
+            for (int i = 0; i < AlternateTunings.Length; i++)
+            {
+                var candidate = AlternateTunings[i];
+                if (ReferenceEquals(candidate, Tuning.EStandard))
+                {
+                    continue;
+                }
+
+                if (TryGetTuningMidi(candidate, primary, out int altMidi)
+                    && IsPitchMatch(detectedHz, altMidi))
+                {
+                    RecordMatchedTuning(candidate);
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     public bool IsPitchMatch(float detectedHz, int targetMidi)

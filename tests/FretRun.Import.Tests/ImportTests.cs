@@ -162,4 +162,42 @@ public sealed class ImportTests
         Assert.Equal(TonePresetLibrary.BluesCrunch.Id, blues.RecommendedPresetId);
         Assert.Equal(TonePresetLibrary.CleanSparkle.Id, clean.RecommendedPresetId);
     }
+
+    [Fact]
+    public void AlphaTex_And_Gp7_DeadNotes_ParseCorrectly()
+    {
+        const string tex = """
+            \title "Dead Note Test"
+            \tempo 120
+            .
+            0.6.4 x.6.4 (x.6 x.5 x.4).4 (5.5 x.4 7.3).4 |
+            """;
+
+        var song = TabImporter.LoadFromAlphaTex(tex, generateBackingMidi: false);
+        Assert.Equal(4, song.Events.Count);
+
+        Assert.False(song.Events[0].IsDeadNoteEvent);
+
+        // Single dead note x.6
+        Assert.True(song.Events[1].IsDeadNoteEvent);
+        Assert.True(song.Events[1].Notes[0].IsDeadNote);
+
+        // Multi-string dead strum (x.6 x.5 x.4) -> no bogus chord name
+        Assert.True(song.Events[2].IsDeadNoteEvent);
+        Assert.Equal(3, song.Events[2].Notes.Length);
+        Assert.Null(song.Events[2].ChordName);
+
+        // Mixed octave chord (5.5 x.4 7.3) -> middle string dead, outer strings pitched
+        Assert.False(song.Events[3].IsDeadNoteEvent);
+        Assert.Equal(3, song.Events[3].Notes.Length);
+        Assert.Equal(1, song.Events[3].Notes.Count(n => n.IsDeadNote));
+
+        // Roundtrip through Guitar Pro 7 (.gp)
+        byte[] gp7 = TabImporter.ExportAlphaTexToGp7Bytes(tex);
+        var fromGp = TabImporter.LoadFromBytes(gp7, "gp", generateBackingMidi: false);
+        Assert.Equal(4, fromGp.Events.Count);
+        Assert.True(fromGp.Events[1].IsDeadNoteEvent);
+        Assert.True(fromGp.Events[2].IsDeadNoteEvent);
+        Assert.False(fromGp.Events[3].IsDeadNoteEvent);
+    }
 }

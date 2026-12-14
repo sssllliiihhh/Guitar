@@ -26,13 +26,15 @@ public sealed record JudgeOptions(
     bool ForgiveOctaveErrors = false,
     bool WaitMode = false,
     double InputLatencyOffsetMs = 0.0,
-    bool EnableTechniques = true)
+    bool EnableTechniques = true,
+    bool ForgiveWrongTuning = false,
+    Tuning? PlayerTuning = null)
 {
     public static JudgeOptions FromPreset(DifficultyPreset preset) => preset switch
     {
-        DifficultyPreset.Beginner => new JudgeOptions(50.0, 95.0, 145.0, 65.0, ForgiveOctaveErrors: true),
-        DifficultyPreset.Hardcore => new JudgeOptions(22.0, 45.0, 75.0, 35.0, ForgiveOctaveErrors: false),
-        _ => new JudgeOptions()
+        DifficultyPreset.Beginner => new JudgeOptions(50.0, 95.0, 145.0, 75.0, ForgiveOctaveErrors: true, ForgiveWrongTuning: true),
+        DifficultyPreset.Hardcore => new JudgeOptions(22.0, 45.0, 75.0, 35.0, ForgiveOctaveErrors: false, ForgiveWrongTuning: false),
+        _ => new JudgeOptions(PitchToleranceCents: 65.0, ForgiveOctaveErrors: true, ForgiveWrongTuning: true)
     };
 }
 

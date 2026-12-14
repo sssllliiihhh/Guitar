@@ -65,6 +65,21 @@ public sealed class OnsetDetector
     public float MinRmsThreshold { get; set; } = 0.008f;
 
     /// <summary>
+    /// Softer percussive local peak from the most recent hop (used for score-informed dead-note 'x' detection
+    /// without lowering the strict onset threshold for pitched notes).
+    /// </summary>
+    public bool HasSoftPercussivePeak { get; private set; }
+    public OnsetEvent SoftPercussivePeak { get; private set; }
+
+    public void AcknowledgeOnset(long samplePos)
+    {
+        if (samplePos > _lastOnsetSample)
+        {
+            _lastOnsetSample = samplePos;
+        }
+    }
+
+    /// <summary>
     /// Processes exactly one hop of preprocessed mono samples.
     /// Returns an OnsetEvent if a new note attack peaked on the previous hop.
     /// </summary>
@@ -120,23 +135,41 @@ public sealed class OnsetDetector
         }
 
         bool triggered = false;
+        HasSoftPercussivePeak = false;
+        SoftPercussivePeak = default;
 
         // 3-point local peak check on _prevNovelty (latency = 1 hop = ~2.7 ms).
         if (_totalSamplesProcessed >= _hopSize * 2
             && _prevNovelty > _prevPrevNovelty
-            && _prevNovelty >= novelty
-            && _prevNovelty > threshold
-            && _prevNovelty > MinAbsoluteFlux
-            && MathF.Max(hopRms, _prevHopRms) >= MinRmsThreshold)
+            && _prevNovelty >= novelty)
         {
-            long candidatePeakSample = hopStartSamplePos - _hopSize;
-            long refinedSample = RefineOnsetSample(candidatePeakSample);
+            float peakRms = MathF.Max(hopRms, _prevHopRms);
+            bool isFullOnset = _prevNovelty > threshold
+                && _prevNovelty > MinAbsoluteFlux
+                && peakRms >= MinRmsThreshold;
+            bool isSoftPeak = isFullOnset
+                || (_prevNovelty > threshold * 0.65f
+                    && _prevNovelty >= 0.20f
+                    && peakRms >= 0.003f);
 
-            if (refinedSample - _lastOnsetSample >= _minInterOnsetSamples)
+            if (isSoftPeak)
             {
-                _lastOnsetSample = refinedSample;
-                onset = new OnsetEvent(refinedSample, _prevNovelty, refinedSample / (double)_sampleRate);
-                triggered = true;
+                long candidatePeakSample = hopStartSamplePos - _hopSize;
+                long refinedSample = RefineOnsetSample(candidatePeakSample);
+
+                if (refinedSample - _lastOnsetSample >= _minInterOnsetSamples)
+                {
+                    var ev = new OnsetEvent(refinedSample, _prevNovelty, refinedSample / (double)_sampleRate);
+                    HasSoftPercussivePeak = true;
+                    SoftPercussivePeak = ev;
+
+                    if (isFullOnset)
+                    {
+                        _lastOnsetSample = refinedSample;
+                        onset = ev;
+                        triggered = true;
+                    }
+                }
             }
         }
 

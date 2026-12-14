@@ -250,6 +250,57 @@ public sealed class EngineE2ETests
     }
 
     [Fact]
+    public void E2E_DropDPowerChords_PlayedOnEStandardGuitar_AcceptedInNormalAndRejectedInHardcore()
+    {
+        var dropDSong = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.PowerChordsRiff, generateBackingMidi: false);
+
+        // Render audio as if the player played the exact chart frets on an E Standard guitar.
+        var eStandardPerformedSong = new Song
+        {
+            Title = dropDSong.Title,
+            Tuning = Tuning.EStandard,
+            TempoMap = dropDSong.TempoMap,
+            Events = dropDSong.Events.Select(ev => ev with
+            {
+                Notes = ev.Notes.Select(n => n with { Midi = Tuning.EStandard.GetMidi(n.StringIndex, n.Fret) }).ToArray()
+            }).ToList(),
+            Sections = dropDSong.Sections,
+            DurationSec = dropDSong.DurationSec
+        };
+
+        var perf = SyntheticGuitar.RenderSong(eStandardPerformedSong, new GuitarRenderOptions(
+            SampleRate: SampleRate,
+            DistortionDrive: 1.8f,
+            StrumStaggerMs: 6.0,
+            MaxTimingJitterMs: 8.0,
+            Seed: 405));
+
+        using var normalBackend = new FileBackend(perf.Samples, SampleRate, realTimePacing: false);
+        var normalCfg = new SessionConfig(
+            new AudioConfig(AudioBackendType.File, SampleRate: SampleRate),
+            JudgeOptions.FromPreset(DifficultyPreset.Normal),
+            MetronomeEnabled: false,
+            BackingEnabled: false);
+        using var normalSession = new GameSession(dropDSong, normalCfg, normalBackend);
+        var normalResult = normalSession.RunOfflineToCompletion(normalBackend);
+
+        Assert.True(normalResult.AccuracyPercent >= 90.0,
+            $"Expected >= 90% accuracy for Drop D played on E Standard in Normal mode, got {normalResult.AccuracyPercent:F1}% (P={normalResult.PerfectCount}, G={normalResult.GoodCount}, Ok={normalResult.OkCount}, M={normalResult.MissCount}, W={normalResult.WrongNoteCount})");
+
+        using var hardcoreBackend = new FileBackend(perf.Samples, SampleRate, realTimePacing: false);
+        var hardcoreCfg = new SessionConfig(
+            new AudioConfig(AudioBackendType.File, SampleRate: SampleRate),
+            JudgeOptions.FromPreset(DifficultyPreset.Hardcore),
+            MetronomeEnabled: false,
+            BackingEnabled: false);
+        using var hardcoreSession = new GameSession(dropDSong, hardcoreCfg, hardcoreBackend);
+        var hardcoreResult = hardcoreSession.RunOfflineToCompletion(hardcoreBackend);
+
+        Assert.True(hardcoreResult.AccuracyPercent < 50.0,
+            $"Expected < 50% accuracy for Drop D played on E Standard in Hardcore mode, got {hardcoreResult.AccuracyPercent:F1}%");
+    }
+
+    [Fact]
     public void E2E_RiffRepeater_LoopsAndStepsUpSpeed()
     {
         var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: false);
@@ -358,5 +409,33 @@ public sealed class EngineE2ETests
 
         Assert.True(result.AccuracyPercent >= 95.0,
             $"DemoGuitarSynth ({fixture}) expected >= 95% accuracy, got {result.AccuracyPercent:F1}% (P={result.PerfectCount}, G={result.GoodCount}, Ok={result.OkCount}, M={result.MissCount}, W={result.WrongNoteCount})");
+    }
+
+    [Fact]
+    public void E2E_DeadNotes_SingleStrumAndMixedOctave_RecognizedCleanly()
+    {
+        const string tex = """
+            \title "Dead Notes Riff"
+            \tempo 110
+            .
+            0.6.4 x.6.4 (x.6 x.5 x.4).4 (5.5 x.4 7.3).4 |
+            3.6.4 x.6.4 (x.6 x.5 x.4).4 (7.5 x.4 9.3).4 |
+            """;
+
+        var song = TabImporter.LoadFromAlphaTex(tex, generateBackingMidi: false);
+        float[] demoBuf = DemoGuitarSynth.RenderDemoPerformance(song, SampleRate, speed: 1.0);
+
+        using var backend = new FileBackend(demoBuf, SampleRate, realTimePacing: false);
+        var sessionCfg = new SessionConfig(
+            new AudioConfig(AudioBackendType.File, SampleRate: SampleRate),
+            new JudgeOptions(),
+            MetronomeEnabled: false,
+            BackingEnabled: false);
+
+        using var session = new GameSession(song, sessionCfg, backend);
+        var result = session.RunOfflineToCompletion(backend);
+
+        Assert.True(result.AccuracyPercent >= 95.0,
+            $"Expected >= 95% accuracy on dead notes riff, got {result.AccuracyPercent:F1}% (P={result.PerfectCount}, G={result.GoodCount}, Ok={result.OkCount}, M={result.MissCount}, W={result.WrongNoteCount})");
     }
 }

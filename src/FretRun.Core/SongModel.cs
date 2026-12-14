@@ -29,6 +29,8 @@ public sealed record ChartNote(
     Technique[] Techniques,
     float BendSemitones = 0f)
 {
+    public bool IsDeadNote => HasTechnique(Technique.DeadNote);
+
     public bool HasTechnique(Technique technique)
     {
         for (int i = 0; i < Techniques.Length; i++)
@@ -58,6 +60,26 @@ public sealed record ChartEvent(
 {
     public bool IsChord => Notes.Length > 1;
     public int PrimaryMidi => Notes.Length > 0 ? Notes[0].Midi : 0;
+    public bool IsDeadNoteEvent
+    {
+        get
+        {
+            if (Notes.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < Notes.Length; i++)
+            {
+                if (!Notes[i].IsDeadNote)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
 
     public bool HasTechnique(Technique technique)
     {

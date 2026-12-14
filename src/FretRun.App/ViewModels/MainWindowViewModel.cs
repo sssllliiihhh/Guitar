@@ -36,6 +36,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // Live tuner / jam rig / audio test resources
     private IAudioBackend? _liveMonitorBackend;
+    private IDisposable? _asioPanelHandle;
     private SpscRingBuffer? _tunerRing;
     private TunerEngine? _tunerEngine;
     private GuitarAmpEngine? _liveAmpEngine;
@@ -312,9 +313,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             SelectedFactoryPreset = TonePresetLibrary.FindById(p.Id);
-            Pedals.Clear();
-            foreach (var pedal in p.GetPedalboard())
-                Pedals.Add(new PedalSlot(PedalOption.Find(pedal.Model), PushToneToLiveEngines, pedal));
+            var pedalboard = p.GetPedalboard();
+            for (int i = 0; i < pedalboard.Length; i++)
+            {
+                var pedal = pedalboard[i];
+                var slot = new PedalSlot(PedalOption.Find(pedal.Model), PushToneToLiveEngines, pedal);
+                if (i < Pedals.Count)
+                    Pedals[i] = slot;
+                else
+                    Pedals.Add(slot);
+            }
+            while (Pedals.Count > pedalboard.Length)
+                Pedals.RemoveAt(Pedals.Count - 1);
             SelectedAmp = p.Amp;
             AmpGain = p.AmpGain;
             AmpBass = p.Bass;
@@ -612,7 +622,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!_suppressTunerPresetChange && value is not null)
         {
-            ConfigureGuidedTuner(value with { Capo = TunerCapo }, null);
+            ConfigureGuidedTuner(value with { Capo = TunerCapo }, null, updatePresetList: false);
         }
     }
 
@@ -620,19 +630,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!_suppressTunerPresetChange)
         {
-            ConfigureGuidedTuner(SelectedTunerPreset with { Capo = Math.Clamp(value, 0, 12) }, null);
+            ConfigureGuidedTuner(SelectedTunerPreset with { Capo = Math.Clamp(value, 0, 12) }, null, updatePresetList: false);
         }
     }
 
-    public void ConfigureGuidedTuner(Tuning tuning, string? songTitle)
+    public void ConfigureGuidedTuner(Tuning tuning, string? songTitle, bool updatePresetList = true)
     {
         _suppressTunerPresetChange = true;
         try
         {
             _guidedTuner = new GuidedTunerController(tuning);
             var preset = Tuning.Presets.FirstOrDefault(p => p.OpenStringMidi.SequenceEqual(tuning.OpenStringMidi));
-            TuningPresets = preset is null ? [.. Tuning.Presets, tuning] : Tuning.Presets;
-            SelectedTunerPreset = preset ?? tuning;
+            if (updatePresetList)
+            {
+                if (preset is null)
+                {
+                    var customItem = tuning with { Capo = 0 };
+                    TuningPresets = [.. Tuning.Presets, customItem];
+                    SelectedTunerPreset = customItem;
+                }
+                else
+                {
+                    SelectedTunerPreset = preset;
+                    if (!ReferenceEquals(TuningPresets, Tuning.Presets))
+                    {
+                        TuningPresets = Tuning.Presets;
+                    }
+                }
+            }
             TunerCapo = tuning.Capo;
             TunerSongHeader = !string.IsNullOrWhiteSpace(songTitle)
                 ? $"{songTitle}  ·  {SelectedTunerPreset.Name}" + (tuning.Capo > 0 ? $" (Капо {tuning.Capo})" : "")
@@ -706,7 +731,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<int> AvailableBufferSizes { get; } = [64, 128, 256, 512];
     public IReadOnlyList<DifficultyPreset> AvailableTimingPresets { get; } =
         [DifficultyPreset.Beginner, DifficultyPreset.Normal, DifficultyPreset.Hardcore];
+    public IReadOnlyList<string> AvailablePlayerTunings { get; } =
+        ["Авто", .. Tuning.Presets.Select(t => t.Name)];
 
+    private List<AudioDeviceInfo> _allAudioDevices = [];
+    private bool _filteringDevices;
     public ObservableCollection<AudioDeviceInfo> AudioDevices { get; } = [];
     public string AudioBackendLabel => SelectedAudioBackend switch
     {
@@ -715,14 +744,56 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         AudioBackendType.Asio => "ASIO",
         _ => SelectedAudioBackend.ToString()
     };
+    public bool IsAsioBackendSelected => SelectedAudioBackend == AudioBackendType.Asio;
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(AudioBackendLabel))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(AudioBackendLabel)), NotifyPropertyChangedFor(nameof(IsAsioBackendSelected))]
     private AudioBackendType _selectedAudioBackend = AudioBackendType.WasapiShared;
     [ObservableProperty] private AudioDeviceInfo? _selectedAudioDevice;
     [ObservableProperty] private int _inputChannel;
+
+    partial void OnSelectedAudioBackendChanged(AudioBackendType value)
+    {
+        if (_allAudioDevices.Count > 0)
+        {
+            FilterDevicesForBackend();
+        }
+
+        RestartAudioInputTestIfActive();
+    }
+
+    partial void OnSelectedAudioDeviceChanged(AudioDeviceInfo? value)
+    {
+        if (!_filteringDevices && value is not null)
+        {
+            RestartAudioInputTestIfActive();
+        }
+    }
+
+    partial void OnInputChannelChanged(int value)
+    {
+        RestartAudioInputTestIfActive();
+    }
+
+    partial void OnSampleRateChanged(int value)
+    {
+        RestartAudioInputTestIfActive();
+    }
+
+    partial void OnBufferFramesChanged(int value)
+    {
+        RestartAudioInputTestIfActive();
+    }
+
+    private void RestartAudioInputTestIfActive()
+    {
+        if (!IsAudioTesting) return;
+        StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled);
+        IsAudioTesting = IsTunerRunning;
+    }
     [ObservableProperty] private int _sampleRate = 48000;
     [ObservableProperty] private int _bufferFrames = 128;
     [ObservableProperty] private DifficultyPreset _selectedTimingPreset = DifficultyPreset.Normal;
+    [ObservableProperty] private string _selectedPlayerTuning = "Авто";
     [ObservableProperty] private bool _forgiveOctaves;
     [ObservableProperty] private float _metronomeVolume = 0.45f;
     [ObservableProperty] private bool _backingEnabled = true;
@@ -906,7 +977,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void PlaySelectedWithGuitar()
     {
-        if (AutoTuneBeforeSong && !AllStringsTuned && _selectedSongPreview is not null)
+        bool skipAutoTuneForExplicitTuning = SelectedTimingPreset != DifficultyPreset.Hardcore
+            && !string.Equals(SelectedPlayerTuning, "Авто", StringComparison.OrdinalIgnoreCase);
+
+        if (AutoTuneBeforeSong && !skipAutoTuneForExplicitTuning && !AllStringsTuned && _selectedSongPreview is not null)
         {
             ConfigureGuidedTuner(_selectedSongPreview.Tuning, _selectedSongPreview.Title);
             Navigate("Tuner");
@@ -977,6 +1051,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             RepeaterLoops = 0;
 
             SaveSettingsInternal();
+            CloseAsioControlPanelHandle();
 
             IAudioBackend backend;
             if (demoMode)
@@ -994,6 +1069,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 WaitMode = !demoMode && UseWaitMode,
                 InputLatencyOffsetMs = demoMode ? 0.0 : _settings.InputLatencyOffsetMs
             };
+            if (!demoMode
+                && judgeOpt.PlayerTuning is { } explicitTuning
+                && !explicitTuning.OpenStringMidi.SequenceEqual(song.Tuning.OpenStringMidi))
+            {
+                PlayingModeLabel = $"LIVE ({SelectedAudioBackend}) · {explicitTuning.Name}";
+            }
             var sessionCfg = new SessionConfig(
                 _settings.ToAudioConfig(),
                 judgeOpt,
@@ -1056,6 +1137,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         LiveAccuracy = snap.AccuracyPercent;
                         RepeaterLoops = session.RepeaterLoopsCompleted;
                         PlaybackSpeed = session.CurrentSpeed;
+                        if (!PlayingModeLabel.StartsWith("ДЕМО", StringComparison.Ordinal)
+                            && session.Judge.DetectedPlayerTuning is { } detTuning
+                            && !detTuning.OpenStringMidi.SequenceEqual(session.Song.Tuning.OpenStringMidi))
+                        {
+                            PlayingModeLabel = $"LIVE ({SelectedAudioBackend}) · {detTuning.Name}";
+                        }
                         JudgeEventReceived?.Invoke(ev);
                     });
                 }
@@ -1276,24 +1363,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void StartLiveMonitor(bool enableGuitarOutput)
     {
         StopLiveMonitor();
+        CloseAsioControlPanelHandle();
         try
         {
             SaveSettingsInternal();
             _liveMonitorBackend = AudioBackendFactory.Create(SelectedAudioBackend);
             _tunerRing = new SpscRingBuffer(65536);
 
-            int sr = _settings.SampleRate > 0 ? _settings.SampleRate : 48000;
-            _liveAmpEngine = new GuitarAmpEngine(sr)
+            var proc = new LiveMonitorProcessor(_tunerRing);
+            _liveMonitorBackend.Start(_settings.ToAudioConfig(), proc);
+
+            int actualSampleRate = _liveMonitorBackend.SampleRate > 0
+                ? _liveMonitorBackend.SampleRate
+                : (_settings.SampleRate > 0 ? _settings.SampleRate : 48000);
+            _liveAmpEngine = new GuitarAmpEngine(actualSampleRate)
             {
                 MonitoringEnabled = enableGuitarOutput,
                 MonitorVolume = GuitarMonitorVolume
             };
             _liveAmpEngine.SetPreset(BuildCurrentTonePreset());
+            proc.SetAmp(_liveAmpEngine);
 
-            var proc = new LiveMonitorProcessor(_tunerRing, _liveAmpEngine);
-
-            _liveMonitorBackend.Start(_settings.ToAudioConfig(), proc);
-            _tunerEngine = new TunerEngine(_liveMonitorBackend.SampleRate, 4096);
+            _tunerEngine = new TunerEngine(actualSampleRate, 4096);
             _tunerCts = new CancellationTokenSource();
             IsTunerRunning = true;
             IsLiveJamRunning = enableGuitarOutput;
@@ -1305,11 +1396,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 var lastTick = DateTime.UtcNow;
                 while (!token.IsCancellationRequested && _tunerRing is not null && _tunerEngine is not null)
                 {
-                    int read = _tunerRing.Read(chunk);
-                    if (read > 0)
+                    int totalRead = 0;
+                    int read;
+                    while ((read = _tunerRing.Read(chunk)) > 0)
                     {
                         _tunerEngine.PushSamples(chunk.AsSpan(0, read));
+                        totalRead += read;
+                    }
+
+                    if (totalRead > 0)
+                    {
                         var r = _tunerEngine.Analyze();
+                        float peak = proc.ConsumePeak();
                         var now = DateTime.UtcNow;
                         double dt = Math.Clamp((now - lastTick).TotalSeconds, 0.005, 0.15);
                         lastTick = now;
@@ -1317,7 +1415,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         Dispatcher.UIThread.Post(() =>
                         {
                             if (token.IsCancellationRequested) return;
-                            TestInputLevel = Math.Clamp(proc.Peak * 100.0, 0.0, 100.0);
+                            TestInputLevel = Math.Clamp(peak * 100.0, 0.0, 100.0);
                             var snap = _guidedTuner.Update(r, dt);
                             ApplyGuidedTunerSnapshot(snap);
                         });
@@ -1407,15 +1505,73 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void RefreshDevices()
     {
-        AudioDevices.Clear();
-        foreach (var d in AudioBackendFactory.ListAllDevices())
-        {
-            AudioDevices.Add(d);
-        }
+        _allAudioDevices = [.. AudioBackendFactory.ListAllDevices()];
+        FilterDevicesForBackend();
+    }
 
-        SelectedAudioDevice = AudioDevices.FirstOrDefault(d => d.Id == _settings.AudioDeviceId)
-            ?? AudioDevices.FirstOrDefault(d => d.Backend == SelectedAudioBackend)
-            ?? AudioDevices.FirstOrDefault();
+    private void FilterDevicesForBackend()
+    {
+        bool wantAsio = SelectedAudioBackend == AudioBackendType.Asio;
+        string? preferredId = SelectedAudioDevice?.Id ?? _settings.AudioDeviceId;
+
+        _filteringDevices = true;
+        try
+        {
+            AudioDevices.Clear();
+            foreach (var d in _allAudioDevices)
+            {
+                bool isAsio = d.Backend == AudioBackendType.Asio;
+                if (isAsio == wantAsio)
+                {
+                    AudioDevices.Add(d);
+                }
+            }
+
+            SelectedAudioDevice = AudioDevices.FirstOrDefault(d => d.Id == preferredId)
+                ?? AudioDevices.FirstOrDefault(d => d.Id == _settings.AudioDeviceId)
+                ?? AudioDevices.FirstOrDefault(d => d.IsDefault)
+                ?? AudioDevices.FirstOrDefault();
+        }
+        finally
+        {
+            _filteringDevices = false;
+        }
+    }
+
+    [RelayCommand]
+    public void OpenAsioControlPanel()
+    {
+        try
+        {
+            if (_liveMonitorBackend is AsioBackend liveAsio && liveAsio.ShowControlPanel())
+            {
+                StatusMessage = "Открыта панель управления ASIO.";
+                return;
+            }
+
+            if (_activeBackend is AsioBackend activeAsio && activeAsio.ShowControlPanel())
+            {
+                StatusMessage = "Открыта панель управления ASIO.";
+                return;
+            }
+
+            CloseAsioControlPanelHandle();
+            _asioPanelHandle = AsioBackend.OpenControlPanel(SelectedAudioDevice?.Id);
+            StatusMessage = "Открыта панель управления ASIO.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Не удалось открыть панель ASIO: {ex.Message}";
+        }
+    }
+
+    private void CloseAsioControlPanelHandle()
+    {
+        if (_asioPanelHandle is not null)
+        {
+            try { _asioPanelHandle.Dispose(); } catch { }
+            _asioPanelHandle = null;
+        }
     }
 
     [RelayCommand]
@@ -1447,6 +1603,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         InputLatencyOffsetMs = _settings.InputLatencyOffsetMs;
         VideoLatencyOffsetMs = _settings.VideoLatencyOffsetMs;
         SelectedTimingPreset = _settings.TimingPreset;
+        SelectedPlayerTuning = !string.IsNullOrWhiteSpace(_settings.PlayerTuningName)
+            && AvailablePlayerTunings.Contains(_settings.PlayerTuningName)
+            ? _settings.PlayerTuningName
+            : "Авто";
         SelectedDifficultyLevel = _settings.DifficultyLevel;
         UseDynamicDifficulty = _settings.DynamicDifficulty;
         UseWaitMode = _settings.WaitMode;
@@ -1471,6 +1631,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _settings.InputLatencyOffsetMs = InputLatencyOffsetMs;
         _settings.VideoLatencyOffsetMs = VideoLatencyOffsetMs;
         _settings.TimingPreset = SelectedTimingPreset;
+        _settings.PlayerTuningName = string.Equals(SelectedPlayerTuning, "Авто", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : SelectedPlayerTuning;
         _settings.DifficultyLevel = SelectedDifficultyLevel;
         _settings.DynamicDifficulty = UseDynamicDifficulty;
         _settings.WaitMode = UseWaitMode;
@@ -1504,20 +1667,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _previewPlayer.Dispose();
         StopGameplay(showResults: false);
         StopLiveMonitor();
+        CloseAsioControlPanelHandle();
         StopVideoCalibration();
     }
 
     // RT-SAFE processor for live Tuner & Tone Studio monitoring (guitar -> speakers + raw DI -> tuner ring)
-    private sealed class LiveMonitorProcessor(SpscRingBuffer ring, GuitarAmpEngine amp) : IAudioProcessor
+    private sealed class LiveMonitorProcessor(SpscRingBuffer ring) : IAudioProcessor
     {
-        private volatile float _peak;
-        public float Peak => _peak;
+        private volatile GuitarAmpEngine? _amp;
+        private float _peak;
+
+        public void SetAmp(GuitarAmpEngine amp) => _amp = amp;
+        public float ConsumePeak() => Interlocked.Exchange(ref _peak, 0f);
 
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
             ring.Write(input);
             output.Clear();
-            amp.ProcessAndMixStereo(input, output);
+            _amp?.ProcessAndMixStereo(input, output);
 
             float peak = 0f;
             for (int i = 0; i < input.Length; i++)
@@ -1526,7 +1693,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (a > peak) peak = a;
             }
 
-            _peak = peak;
+            if (peak > Volatile.Read(ref _peak))
+            {
+                Volatile.Write(ref _peak, peak);
+            }
         }
     }
 }

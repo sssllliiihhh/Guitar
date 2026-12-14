@@ -507,14 +507,15 @@ public static class TabImporter
 
     private static string? InferSimpleChordName(List<ChartNote> notes)
     {
-        if (notes.Count < 2)
+        var pitched = notes.Where(n => !n.IsDeadNote).ToList();
+        if (pitched.Count < 2)
         {
             return null;
         }
 
-        int rootMidi = notes.Min(n => n.Midi);
+        int rootMidi = pitched.Min(n => n.Midi);
         int rootPc = ((rootMidi % 12) + 12) % 12;
-        var intervals = notes.Select(n => (((n.Midi - rootMidi) % 12) + 12) % 12).Distinct().OrderBy(x => x).ToArray();
+        var intervals = pitched.Select(n => (((n.Midi - rootMidi) % 12) + 12) % 12).Distinct().OrderBy(x => x).ToArray();
         string rootName = MusicTheory.MidiToPitchClass(rootPc);
 
         if (intervals.SequenceEqual([0, 7]))

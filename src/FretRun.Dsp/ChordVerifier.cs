@@ -9,6 +9,23 @@ namespace FretRun.Dsp;
 /// Peak-picking eliminates Hann main-lobe skirt leakage between adjacent semitones, letting us distinguish
 /// even 1-semitone chord differences (e.g., Em vs E major, Am vs A major, C vs Cm) cleanly.
 /// </summary>
+public readonly record struct ChordVerifyOptions(
+    float MinSignalRms = 0.008f,
+    float MinScoreThreshold = 0.58f,
+    float MaxForeignRatio = 0.11f,
+    float CentsTolerance = 42f,
+    float WrongStringThreshold = 0.22f,
+    bool AllowTwoOfThree = false)
+{
+    public static ChordVerifyOptions Relaxed { get; } = new(
+        MinSignalRms: 0.004f,
+        MinScoreThreshold: 0.40f,
+        MaxForeignRatio: 0.30f,
+        CentsTolerance: 65f,
+        WrongStringThreshold: 0.40f,
+        AllowTwoOfThree: true);
+}
+
 public sealed class ChordVerifier : IChordVerifier
 {
     private const int FftSize = 8192;
@@ -25,7 +42,10 @@ public sealed class ChordVerifier : IChordVerifier
     public float MinScoreThreshold { get; set; } = 0.58f;
     public float MaxForeignRatio { get; set; } = 0.11f;
 
-    public ChordVerification Verify(ReadOnlySpan<float> window, int sampleRate, ReadOnlySpan<int> expectedMidi)
+    public ChordVerification Verify(ReadOnlySpan<float> window, int sampleRate, ReadOnlySpan<int> expectedMidi) =>
+        Verify(window, sampleRate, expectedMidi, new ChordVerifyOptions(MinSignalRms, MinScoreThreshold, MaxForeignRatio));
+
+    public ChordVerification Verify(ReadOnlySpan<float> window, int sampleRate, ReadOnlySpan<int> expectedMidi, ChordVerifyOptions options)
     {
         if (window.Length < 512 || expectedMidi.Length == 0)
         {
@@ -39,7 +59,7 @@ public sealed class ChordVerifier : IChordVerifier
         }
 
         float rms = MathF.Sqrt((float)(sumSq / window.Length));
-        if (rms < MinSignalRms)
+        if (rms < options.MinSignalRms)
         {
             return new ChordVerification(0f, 0, expectedMidi.Length, 1f, false);
         }
@@ -86,19 +106,24 @@ public sealed class ChordVerifier : IChordVerifier
         // Track which extracted peaks are explained by expected notes' harmonics (1..8).
         Span<bool> peakExplained = stackalloc bool[peakCount];
 
+        float cents1 = options.CentsTolerance;
+        float cents2 = MathF.Max(40f, options.CentsTolerance - 2f);
+        float cents3 = MathF.Max(38f, options.CentsTolerance - 4f);
+        float centsUpper = MathF.Max(48f, options.CentsTolerance + 6f);
+
         for (int i = 0; i < expectedCount; i++)
         {
             int m = uniqueExpected[i];
-            float f1 = MatchPeak(m, 1, peakCount, centsTol: 42f, peakExplained);
-            float f2 = MatchPeak(m, 2, peakCount, centsTol: 40f, peakExplained);
-            float f3 = MatchPeak(m, 3, peakCount, centsTol: 38f, peakExplained);
-            float f4 = MatchPeak(m, 4, peakCount, centsTol: 38f, peakExplained);
+            float f1 = MatchPeak(m, 1, peakCount, centsTol: cents1, peakExplained);
+            float f2 = MatchPeak(m, 2, peakCount, centsTol: cents2, peakExplained);
+            float f3 = MatchPeak(m, 3, peakCount, centsTol: cents3, peakExplained);
+            float f4 = MatchPeak(m, 4, peakCount, centsTol: cents3, peakExplained);
             // Mark all harmonics up to 1600 Hz as explained so upper overtones of low strings
             // (e.g., 9th..15th harmonics of E2/F2/G2) are never miscounted as foreign notes.
             double fundHz = MusicTheory.MidiToHz(m);
             for (int h = 5; h <= 18 && fundHz * h <= 1650.0; h++)
             {
-                MatchPeak(m, h, peakCount, centsTol: 48f, peakExplained);
+                MatchPeak(m, h, peakCount, centsTol: centsUpper, peakExplained);
             }
 
             // Weight fundamental + 2nd + 3rd harmonics; compensate slightly for higher strings decaying faster.
@@ -213,7 +238,7 @@ public sealed class ChordVerifier : IChordVerifier
         float totalBand = explainedEnergy + unexplainedEnergy;
         float foreignRatio = totalBand > 1e-5f ? unexplainedEnergy / totalBand : 1f;
         float avgExpectedPeak = totalExpected / Math.Max(1, expectedCount);
-        bool hasClearWrongString = maxUnexplainedHarmonicPair > avgExpectedPeak * 0.22f;
+        bool hasClearWrongString = maxUnexplainedHarmonicPair > avgExpectedPeak * options.WrongStringThreshold;
 
         float matchRatio = matched / (float)expectedCount;
         bool penalizeWrongPair = expectedCount >= 3 && hasClearWrongString;
@@ -221,16 +246,16 @@ public sealed class ChordVerifier : IChordVerifier
 
         int requiredMatches = expectedCount <= 2
             ? expectedCount
-            : (int)Math.Ceiling(0.75 * expectedCount);
+            : (options.AllowTwoOfThree && expectedCount == 3 ? 2 : (int)Math.Ceiling(0.75 * expectedCount));
 
         // 2-note power chords require 100% of expected notes to match, so we can allow slightly
         // more broadband overdrive intermodulation energy without hurting wrong-note rejection.
-        float effectiveMaxForeign = expectedCount <= 2 ? MathF.Max(MaxForeignRatio, 0.22f) : MaxForeignRatio;
+        float effectiveMaxForeign = expectedCount <= 2 ? MathF.Max(options.MaxForeignRatio, 0.22f) : options.MaxForeignRatio;
 
         bool isMatch = matched >= requiredMatches
             && (expectedCount <= 2 || !hasClearWrongString)
             && foreignRatio <= effectiveMaxForeign
-            && score >= MinScoreThreshold;
+            && score >= options.MinScoreThreshold;
 
         return new ChordVerification(score, matched, expectedCount, foreignRatio, isMatch);
     }

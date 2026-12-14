@@ -178,4 +178,68 @@ public sealed class CoreTests
         Assert.Equal(0, hitIntro.Value.EventIndex);
         Assert.Equal(HitGrade.Perfect, hitIntro.Value.Grade);
     }
+
+    [Theory]
+    [InlineData(DifficultyPreset.Beginner, true)]
+    [InlineData(DifficultyPreset.Normal, true)]
+    [InlineData(DifficultyPreset.Hardcore, false)]
+    public void Judge_DropDChartPlayedInEStandard_FollowsDifficultyPreset(DifficultyPreset preset, bool shouldAcceptEStandard)
+    {
+        var song = new Song
+        {
+            Title = "Drop D Test",
+            Tuning = Tuning.DropD,
+            TempoMap = [new TempoPoint(0, 120, 4, 4)],
+            Events =
+            [
+                // 6th string open in Drop D = D2 (MIDI 38); same fret on E Standard guitar = E2 (MIDI 40)
+                new ChartEvent(0, 1.0, 0.4, [new ChartNote(1.0, 0.4, 0, 0, 38, [])], null, 0, 0),
+                // 6th string fret 3 in Drop D = F2 (MIDI 41); same fret on E Standard guitar = G2 (MIDI 43)
+                new ChartEvent(1, 2.0, 0.4, [new ChartNote(2.0, 0.4, 0, 3, 41, [])], null, 0, 1),
+                // 6th string fret 0 wrong fret on E Standard (F2 = 41, neither D2=38 nor E2=40)
+                new ChartEvent(2, 3.0, 0.4, [new ChartNote(3.0, 0.4, 0, 0, 38, [])], null, 0, 2)
+            ],
+            Sections = [new Section("Main", 0, 4.0, 0, 1)],
+            DurationSec = 4.0
+        };
+
+        var judge = new Judge(song, JudgeOptions.FromPreset(preset));
+
+        var ev0 = judge.EvaluateMonophonicHit(1.0, (float)MusicTheory.MidiToHz(40), 0.95f);
+        var ev1 = judge.EvaluateMonophonicHit(2.0, (float)MusicTheory.MidiToHz(43), 0.95f);
+        var ev2Wrong = judge.EvaluateMonophonicHit(3.0, (float)MusicTheory.MidiToHz(41), 0.95f);
+
+        Assert.NotNull(ev0);
+        Assert.NotNull(ev1);
+        Assert.NotNull(ev2Wrong);
+        Assert.Equal(shouldAcceptEStandard ? HitGrade.Perfect : HitGrade.WrongNote, ev0.Value.Grade);
+        Assert.Equal(shouldAcceptEStandard ? HitGrade.Perfect : HitGrade.WrongNote, ev1.Value.Grade);
+        Assert.Equal(HitGrade.WrongNote, ev2Wrong.Value.Grade);
+    }
+
+    [Fact]
+    public void Judge_NormalMode_AdaptsToOtherGuitarTuningsAndOctaveHarmonics()
+    {
+        // E Standard chart played on a Drop D guitar (6th string is 2 semitones lower: D2=38 instead of E2=40).
+        var eStdSong = new Song
+        {
+            Title = "E Standard Test",
+            Tuning = Tuning.EStandard,
+            TempoMap = [new TempoPoint(0, 120, 4, 4)],
+            Events =
+            [
+                new ChartEvent(0, 1.0, 0.4, [new ChartNote(1.0, 0.4, 0, 0, 40, [])], null, 0, 0),
+                new ChartEvent(1, 2.0, 0.4, [new ChartNote(2.0, 0.4, 0, 3, 43, [])], null, 0, 1),
+                // 2nd harmonic (octave up) of Drop D open 6th string (D3 = 50)
+                new ChartEvent(2, 3.0, 0.4, [new ChartNote(3.0, 0.4, 0, 0, 40, [])], null, 0, 2)
+            ],
+            Sections = [new Section("Main", 0, 4.0, 0, 1)],
+            DurationSec = 4.0
+        };
+
+        var judge = new Judge(eStdSong, JudgeOptions.FromPreset(DifficultyPreset.Normal));
+        Assert.Equal(HitGrade.Perfect, judge.EvaluateMonophonicHit(1.0, (float)MusicTheory.MidiToHz(38), 0.9f)?.Grade);
+        Assert.Equal(HitGrade.Perfect, judge.EvaluateMonophonicHit(2.0, (float)MusicTheory.MidiToHz(41), 0.9f)?.Grade);
+        Assert.Equal(HitGrade.Perfect, judge.EvaluateMonophonicHit(3.0, (float)MusicTheory.MidiToHz(50), 0.9f)?.Grade);
+    }
 }
