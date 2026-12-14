@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>SoundFont backing track synthesizer (MeltySynth) and click metronome.</Description>
+    <Description>Sampled electric guitar, SoundFont backing tracks and metronome.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets/Bridge.pcm" LogicalName="FretRun.Synth.Bridge.pcm" />
     <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

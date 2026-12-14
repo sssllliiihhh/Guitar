@@ -20,6 +20,12 @@ public sealed class FileBackend : IAudioBackend
     private readonly bool _realTimePacing;
     private readonly bool _enableSpeakerOutput;
     private readonly int _chunkSize;
+    private bool _outputOnly;
+
+    // The session schedules the demo notes. Playback ends on the song clock,
+    // not when a fixed-length input file runs out.
+    public static FileBackend CreateDemoOutput(int sampleRate) =>
+        new([], sampleRate, realTimePacing: true, enableSpeakerOutput: true) { _outputOnly = true };
 
     private CancellationTokenSource? _cts;
     private Thread? _thread;
@@ -116,8 +122,11 @@ public sealed class FileBackend : IAudioBackend
 
     public void SeekSeconds(double seconds)
     {
-        long target = Math.Clamp((long)Math.Round(seconds * _sampleRate), 0, Math.Max(0, _inputSamples.Length - 1));
-        Interlocked.Exchange(ref _pendingSeekSample, target);
+        if (!_outputOnly)
+        {
+            long target = Math.Clamp((long)Math.Round(seconds * _sampleRate), 0, Math.Max(0, _inputSamples.Length - 1));
+            Interlocked.Exchange(ref _pendingSeekSample, target);
+        }
         Volatile.Write(ref _outRead, Volatile.Read(ref _outWrite));
     }
 
@@ -186,7 +195,7 @@ public sealed class FileBackend : IAudioBackend
             double syncAnchorAudioSec = pos / (double)_sampleRate;
             double syncAnchorWallMs = 0.0;
 
-            while (!token.IsCancellationRequested && pos < _inputSamples.Length)
+            while (!token.IsCancellationRequested && (_outputOnly || pos < _inputSamples.Length))
             {
                 long seekTo = Interlocked.Exchange(ref _pendingSeekSample, -1);
                 if (seekTo >= 0)
@@ -204,10 +213,10 @@ public sealed class FileBackend : IAudioBackend
                     continue;
                 }
 
-                int avail = (int)Math.Min(_chunkSize, _inputSamples.Length - pos);
-                _inputSamples.AsSpan((int)pos, avail).CopyTo(inChunk);
-                if (avail < _chunkSize)
+                if (!_outputOnly)
                 {
+                    int avail = (int)Math.Min(_chunkSize, _inputSamples.Length - pos);
+                    _inputSamples.AsSpan((int)pos, avail).CopyTo(inChunk);
                     inChunk.AsSpan(avail).Clear();
                 }
 

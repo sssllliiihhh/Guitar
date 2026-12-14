@@ -81,7 +81,34 @@ public sealed record GuitarTonePreset(
     float ReverbRoomSize = 0.45f,
     float ReverbMix = 0.18f,
     // Master Output
-    float OutputGain = 0.85f);
+    float OutputGain = 0.85f,
+    // Absent on factory and older SQLite presets. When present, this is the
+    // complete routing and replaces the legacy fixed pedal parameters above.
+    System.Collections.Immutable.ImmutableArray<PedalSettings>? Pedalboard = null)
+{
+    public const int SlotCount = 5;
+    public const int BeforeAmp = 2;
+
+    public System.Collections.Immutable.ImmutableArray<PedalSettings> GetPedalboard()
+    {
+        if (Pedalboard is { Length: SlotCount } custom) return custom;
+        return
+        [
+            new(PedalModel.Dynamics, GateEnabled, GateThresholdDb, CompAmount, Compressor: CompEnabled),
+            new(Pedal switch
+            {
+                PedalType.CleanBoost => PedalModel.Boost,
+                PedalType.RatDistortion => PedalModel.Rat,
+                PedalType.BigMuffFuzz => PedalModel.Fuzz,
+                _ => PedalModel.Overdrive
+            }, Pedal != PedalType.None, PedalDrive, PedalTone, PedalLevel),
+            new(Modulation == ModulationType.Phaser ? PedalModel.Phaser : PedalModel.Chorus,
+                Modulation != ModulationType.None, ModRateHz, ModDepth, ModMix),
+            new(PedalModel.AnalogDelay, DelayEnabled, DelayTimeMs, DelayFeedback, DelayMix),
+            new(PedalModel.Hall, ReverbEnabled, ReverbRoomSize, ReverbMix)
+        ];
+    }
+}
 
 /// <summary>
 /// Curated factory guitar tone presets modeled after iconic studio rigs.

@@ -15,6 +15,134 @@ public sealed class EngineE2ETests
     private const int SampleRate = 48000;
 
     [Fact]
+    public void Sampler_ChordStrumsMatchPreviewAcrossAudioBlocksWithoutAllocations()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.BasicChordsProgression, generateBackingMidi: false);
+        var expected = DemoGuitarSynth.RenderDemoPerformance(song, 44100, .75);
+        var actual = new float[expected.Length];
+        var track = new DemoGuitarTrack(song.Events, 44100);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < actual.Length; i += 317)
+            track.Render(actual.AsSpan(i, Math.Min(317, actual.Length - i)), i * .75 / 44100, .75);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        for (int i = 0; i < actual.Length; i++)
+            Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, .00001f);
+    }
+
+    [Fact]
+    public void Sampler_AlternatesTakesAndDampsMutedStrings()
+    {
+        static ChartEvent Hit(int i, params Technique[] techniques) =>
+            new(i, i * .5, .5, [new ChartNote(i * .5, .5, 0, 0, 40, techniques)], null, 0, 0);
+        var track = new DemoGuitarTrack([Hit(1), Hit(2), Hit(3, Technique.PalmMute), Hit(4, Technique.DeadNote)], SampleRate);
+        float[] pcm = new float[SampleRate * 2];
+        track.Render(pcm, .5, 1);
+        float Peak(int hit, int ms) => pcm.AsSpan(hit * SampleRate / 2 + ms * 48, 2400).ToArray().Max(Math.Abs);
+        Assert.True(Peak(0, 250) > .02f && Peak(1, 250) > .02f);
+        Assert.True(Peak(2, 0) > .02f && Peak(2, 250) < Peak(0, 250) * .2f);
+        Assert.True(Peak(3, 0) > .02f && Peak(3, 100) < .005f);
+        // Compare normalized shapes, so gain variation alone cannot satisfy the test.
+        double cross = 0, a = 0, b = 0;
+        for (int i = 0; i < 4800; i++)
+        {
+            float x = pcm[i], y = pcm[i + SampleRate / 2];
+            cross += x * y;
+            a += x * x;
+            b += y * y;
+        }
+        Assert.True(Math.Abs(cross) < .95 * Math.Sqrt(a * b));
+    }
+
+    private sealed class ManualOutput : IAudioBackend
+    {
+        private IAudioProcessor? _processor;
+        private readonly float[] _silent = new float[480];
+        private readonly float[] _output = new float[960];
+        private long _position;
+        public AudioBackendType BackendType => AudioBackendType.File;
+        public int SampleRate => 48000;
+        public double ReportedLatencyMs => 0;
+        public bool IsRunning => _processor != null;
+        public IReadOnlyList<AudioDeviceInfo> ListDevices() => [];
+        public void Start(AudioConfig config, IAudioProcessor processor) => _processor = processor;
+        public void Stop() => _processor = null;
+        public void Dispose() => Stop();
+        public void PlayBlocks(int blocks)
+        {
+            for (int i = 0; i < blocks; i++)
+            {
+                _processor!.Process(_silent, _output, _position);
+                _position += _silent.Length;
+            }
+        }
+    }
+
+    [Fact]
+    public void Demo_ChangingSpeedAndSeeking_SchedulesAttacksOnTheHighwayClock()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: false);
+        var secondNote = song.Events[1];
+        using var audio = new ManualOutput();
+        using var session = new GameSession(song, new SessionConfig(
+            new AudioConfig(AudioBackendType.File), new JudgeOptions(),
+            BackingEnabled: false, MetronomeEnabled: false, SynthesizeGuitar: true), audio);
+        session.Start();
+        session.SeekToSeconds(secondNote.TimeSec - .20);
+        audio.PlayBlocks(10);
+        session.SetSpeed(.5);
+        audio.PlayBlocks(20);
+        Assert.Equal(secondNote.TimeSec, session.Clock.Seconds, 7);
+        Assert.True(session.InputPeakLevel < .001f);
+        audio.PlayBlocks(1);
+        Assert.True(session.InputPeakLevel > .01f);
+
+        session.SetPaused(true);
+        audio.PlayBlocks(10);
+        Assert.Equal(secondNote.TimeSec + .005, session.Clock.Seconds, 7);
+        session.SetPaused(false);
+        session.SeekToSeconds(secondNote.TimeSec - .20);
+        audio.PlayBlocks(10);
+        session.SetSpeed(.75);
+        audio.PlayBlocks(20);
+        Assert.Equal(secondNote.TimeSec, session.Clock.Seconds, 7);
+        Assert.True(session.InputPeakLevel < .001f);
+        audio.PlayBlocks(1);
+        Assert.True(session.InputPeakLevel > .01f);
+    }
+
+    [Theory]
+    [InlineData(.5)]
+    [InlineData(.75)]
+    public void Demo_SlowPlaybackStaysInSyncForTheFullSong(double speed)
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: false);
+        var samples = new float[(int)((song.DurationSec / speed + 2) * SampleRate)];
+        new DemoGuitarTrack(song.Events, SampleRate).Render(samples, 0, speed);
+        using var backend = new FileBackend(samples, SampleRate);
+        var config = new SessionConfig(new AudioConfig(AudioBackendType.File, SampleRate: SampleRate),
+            new JudgeOptions(), Speed: speed, MetronomeEnabled: false, BackingEnabled: false);
+        using var session = new GameSession(song, config, backend);
+        var result = session.RunOfflineToCompletion(backend);
+        Assert.True(result.AccuracyPercent >= 95, $"Speed {speed:P0}, accuracy {result.AccuracyPercent:F1}%");
+    }
+
+    [Fact]
+    public void Demo_HalfSpeedKeepsThePitchAndDoesNotRestartTheRingingNote()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: false);
+        var demo = new DemoGuitarTrack(song.Events, SampleRate);
+        var normal = new float[4096];
+        var changed = new float[4096];
+        double start = song.Events[1].TimeSec;
+        demo.Render(normal, start, 1);
+        demo.Render(changed.AsSpan(0, 2048), start, .5);
+        demo.Render(changed.AsSpan(2048), start + 1024.0 / SampleRate, .75);
+        Assert.Contains(normal, x => Math.Abs(x) > .01f);
+        Assert.Equal(normal, changed);
+    }
+
+    [Fact]
     public void E2E_SingleNoteSong_WithJitterAndNoise_ScoresAtLeast95PercentPerfectOrGood()
     {
         var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OdeToJoy, generateBackingMidi: false);

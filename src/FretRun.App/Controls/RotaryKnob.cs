@@ -36,22 +36,20 @@ public sealed class RotaryKnob : Control
     public static readonly StyledProperty<string> ValueFormatProperty =
         AvaloniaProperty.Register<RotaryKnob, string>(nameof(ValueFormat), "P0");
 
-    public static readonly StyledProperty<string> AccentHexProperty =
-        AvaloniaProperty.Register<RotaryKnob, string>(nameof(AccentHex), "#F59E0B");
-
     private bool _dragging;
     private Point _dragStart;
     private double _dragStartValue;
 
     static RotaryKnob()
     {
-        AffectsRender<RotaryKnob>(ValueProperty, MinimumProperty, MaximumProperty, LabelProperty, ValueFormatProperty, AccentHexProperty);
+        AffectsRender<RotaryKnob>(ValueProperty, MinimumProperty, MaximumProperty, LabelProperty, ValueFormatProperty, IsFocusedProperty, IsPointerOverProperty);
     }
 
     public RotaryKnob()
     {
-        Width = 68;
-        Height = 84;
+        Width = 52;
+        Height = 78;
+        Focusable = true;
         Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
     }
 
@@ -61,14 +59,13 @@ public sealed class RotaryKnob : Control
     public double DefaultValue { get => GetValue(DefaultValueProperty); set => SetValue(DefaultValueProperty, value); }
     public string Label { get => GetValue(LabelProperty); set => SetValue(LabelProperty, value); }
     public string ValueFormat { get => GetValue(ValueFormatProperty); set => SetValue(ValueFormatProperty, value); }
-    public string AccentHex { get => GetValue(AccentHexProperty); set => SetValue(AccentHexProperty, value); }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
         if (e.ClickCount >= 2)
         {
-            Value = Math.Clamp(DefaultValue, Minimum, Maximum);
+            SetCurrentValue(ValueProperty, Math.Clamp(DefaultValue, Minimum, Maximum));
             e.Handled = true;
             return;
         }
@@ -94,7 +91,7 @@ public sealed class RotaryKnob : Control
         double dy = _dragStart.Y - e.GetPosition(this).Y;
         double range = Maximum - Minimum;
         double next = _dragStartValue + (dy / 130.0) * range;
-        Value = Math.Clamp(next, Minimum, Maximum);
+        SetCurrentValue(ValueProperty, Math.Clamp(next, Minimum, Maximum));
         e.Handled = true;
     }
 
@@ -114,7 +111,30 @@ public sealed class RotaryKnob : Control
         base.OnPointerWheelChanged(e);
         double range = Maximum - Minimum;
         double step = range * 0.04 * (e.Delta.Y >= 0 ? 1.0 : -1.0);
-        Value = Math.Clamp(Value + step, Minimum, Maximum);
+        SetCurrentValue(ValueProperty, Math.Clamp(Value + step, Minimum, Maximum));
+        e.Handled = true;
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        _dragging = false;
+        base.OnPointerCaptureLost(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        double step = (Maximum - Minimum) / 100;
+        double? next = e.Key switch
+        {
+            Key.Up or Key.Right => Value + step,
+            Key.Down or Key.Left => Value - step,
+            Key.Home => Minimum,
+            Key.End => Maximum,
+            _ => null
+        };
+        if (next is null) return;
+        SetCurrentValue(ValueProperty, Math.Clamp(next.Value, Minimum, Maximum));
         e.Handled = true;
     }
 
@@ -135,14 +155,13 @@ public sealed class RotaryKnob : Control
             "ms" => $"{Value:F0} ms",
             "Hz" => $"{Value:F1} Hz",
             "10" => $"{norm * 10.0:F1}",
-            _ => $"{norm * 100.0:F0}%"
+            _ => $"{Value * 100.0:F0}%"
         };
 
-        SKColor accent = SKColor.TryParse(AccentHex, out var parsed) ? parsed : new SKColor(0xF5, 0x9E, 0x0B);
-        context.Custom(new KnobDrawOp(bounds, norm, Label, formatted, accent));
+        context.Custom(new KnobDrawOp(bounds, (float)norm, Label, formatted, IsFocused || IsPointerOver));
     }
 
-    private sealed class KnobDrawOp(Rect bounds, double norm, string label, string valueText, SKColor accent) : ICustomDrawOperation
+    private sealed class KnobDrawOp(Rect bounds, float norm, string label, string valueText, bool highlight) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => bounds.Contains(p);
@@ -151,107 +170,40 @@ public sealed class RotaryKnob : Control
 
         public void Render(ImmediateDrawingContext context)
         {
-            var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
-            if (leaseFeature is null)
+            var feature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (feature is null) return;
+            using var lease = feature.Lease();
+            using var p = new StudioPaint(lease.SkCanvas);
+            bool amp = bounds.Height > 80;
+            float x = (float)bounds.Width / 2, y = amp ? 33 : 24;
+            float r = amp ? 23 : 16;
+
+            void Mark(float fraction, float start, float end, uint color, float width)
             {
-                return;
+                float angle = (.75f + 1.5f * fraction) * MathF.PI;
+                float dx = MathF.Cos(angle), dy = MathF.Sin(angle);
+                p.Line(x + dx * start, y + dy * start, x + dx * end, y + dy * end, color, width);
             }
 
-            using var lease = leaseFeature.Lease();
-            var canvas = lease.SkCanvas;
-            canvas.Save();
+            p.Glow(x, y + 5, r + 7, 0xFF000000, 0xDF000000, 0x00000000);
+            for (int i = 0; i <= 20; i++)
+                Mark(i / 20f, r + 2, r + (i % 2 == 0 ? 6 : 4), 0xEFFFFFF2, i % 2 == 0 ? 1.5f : 1);
 
-            float w = (float)bounds.Width;
-            float cx = w * 0.5f;
-            float cy = 29f;
-            float outerR = Math.Min(cx - 5f, 24f);
-            float knobR = outerR - 5f;
+            p.Disc(x, y + 2, r, 0xFF0C0B0A);
+            p.Metal(x, y, r, true);
+            for (int i = 0; i < 48; i++)
+                Mark(i / 36f, r * .76f, r, 0xAA020202, 1.2f);
+            p.Disc(x, y, r * .79f, 0xFF090909);
+            p.Metal(x, y, r * .73f, !amp);
+            if (amp)
+                p.Disc(x, y, r * .64f, 0x70FFFFFF, .7f);
+            Mark(norm, r * .31f, r, 0xFD050505, 4);
+            Mark(norm, r * .35f, r, amp ? 0xFF17130E : 0xFFFFF6D7, 2.3f);
+            if (highlight) p.Disc(x, y, r + .5f, 0xFFFFD678, 1.5f);
 
-            // Background arc (270 degrees: from 135 deg to 405 deg)
-            var arcRect = new SKRect(cx - outerR, cy - outerR, cx + outerR, cy + outerR);
-            using var trackPaint = new SKPaint
-            {
-                Color = new SKColor(0x33, 0x41, 0x55),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 3.2f,
-                StrokeCap = SKStrokeCap.Round,
-                IsAntialias = true
-            };
-            canvas.DrawArc(arcRect, 135f, 270f, false, trackPaint);
-
-            // Active value arc
-            if (norm > 0.005)
-            {
-                using var activePaint = new SKPaint
-                {
-                    Color = accent,
-                    Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 3.4f,
-                    StrokeCap = SKStrokeCap.Round,
-                    IsAntialias = true
-                };
-                canvas.DrawArc(arcRect, 135f, (float)(norm * 270.0), false, activePaint);
-            }
-
-            // Outer metallic bezel
-            using var bodyPaint = new SKPaint
-            {
-                Style = SKPaintStyle.Fill,
-                IsAntialias = true,
-                Shader = SKShader.CreateRadialGradient(
-                    new SKPoint(cx - knobR * 0.3f, cy - knobR * 0.3f),
-                    knobR * 1.4f,
-                    [new SKColor(0x47, 0x55, 0x69), new SKColor(0x1E, 0x29, 0x3B), new SKColor(0x09, 0x0D, 0x16)],
-                    [0f, 0.55f, 1f],
-                    SKShaderTileMode.Clamp)
-            };
-            canvas.DrawCircle(cx, cy, knobR, bodyPaint);
-
-            using var rimPaint = new SKPaint
-            {
-                Color = new SKColor(0x64, 0x74, 0x8B, 180),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.2f,
-                IsAntialias = true
-            };
-            canvas.DrawCircle(cx, cy, knobR, rimPaint);
-
-            // Inner cap
-            using var capPaint = new SKPaint
-            {
-                Color = new SKColor(0x11, 0x18, 0x27),
-                Style = SKPaintStyle.Fill,
-                IsAntialias = true
-            };
-            canvas.DrawCircle(cx, cy, knobR * 0.68f, capPaint);
-
-            // Indicator pointer notch
-            double angleRad = (135.0 + norm * 270.0) * Math.PI / 180.0;
-            float px0 = cx + (float)(Math.Cos(angleRad) * (knobR * 0.25f));
-            float py0 = cy + (float)(Math.Sin(angleRad) * (knobR * 0.25f));
-            float px1 = cx + (float)(Math.Cos(angleRad) * (knobR * 0.88f));
-            float py1 = cy + (float)(Math.Sin(angleRad) * (knobR * 0.88f));
-
-            using var ptrPaint = new SKPaint
-            {
-                Color = accent,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 2.6f,
-                StrokeCap = SKStrokeCap.Round,
-                IsAntialias = true
-            };
-            canvas.DrawLine(px0, py0, px1, py1, ptrPaint);
-
-            // Label & value text
-            using var labelFont = new SKFont(SKTypeface.FromFamilyName("Inter", SKFontStyle.Bold), 10.5f);
-            using var valFont = new SKFont(SKTypeface.FromFamilyName("Inter", SKFontStyle.Normal), 10f);
-            using var labelPaint = new SKPaint { Color = new SKColor(0xE2, 0xE8, 0xF0), IsAntialias = true };
-            using var valPaint = new SKPaint { Color = new SKColor(0x94, 0xA3, 0xB8), IsAntialias = true };
-
-            canvas.DrawText(label, cx, cy + outerR + 13f, SKTextAlign.Center, labelFont, labelPaint);
-            canvas.DrawText(valueText, cx, cy + outerR + 25f, SKTextAlign.Center, valFont, valPaint);
-
-            canvas.Restore();
+            float baseline = amp ? 71 : 58;
+            p.Text(label, x, baseline, 10.5f, 0xFFFFF8EB);
+            p.Text(valueText, x, baseline + 14, 11, highlight ? 0xFFFFE19A : 0xFFE8E8E8);
         }
     }
 }

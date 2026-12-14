@@ -256,6 +256,35 @@ public sealed class DspTests
     }
 
     [Fact]
+    public void Pedalboard_ChangesAudioWithOrderAndSupportsRepeatedEffectsWithoutCallbackAllocations()
+    {
+        var signal = SyntheticGuitar.RenderSingleNote(48, .55, new GuitarRenderOptions(SampleRate: SampleRate));
+        var drive = new PedalSettings(PedalModel.Rat, true, .75f, .65f, .9f);
+        var tremolo = new PedalSettings(PedalModel.Tremolo, true, 5, .9f, 1);
+        var echo = new PedalSettings(PedalModel.DigitalDelay, true, 100, .4f, .4f);
+        var basePreset = TonePresetLibrary.CleanSparkle;
+        float[] Render(PedalSettings a, PedalSettings b, PedalSettings c)
+        {
+            var amp = new GuitarAmpEngine(SampleRate);
+            amp.SetPreset(basePreset with { Pedalboard = [a, b, echo, c, default] });
+            var output = new float[signal.Length * 2];
+            amp.ProcessAndMixStereo(signal.AsSpan(0, 128), output.AsSpan(0, 256));
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            amp.ProcessAndMixStereo(signal.AsSpan(128), output.AsSpan(256));
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0, allocated);
+            Assert.All(output, value => Assert.InRange(value, -.96f, .96f));
+            return output;
+        }
+
+        var first = Render(drive, tremolo, echo);
+        var swapped = Render(tremolo, drive, echo);
+        var single = Render(drive, tremolo, default);
+        Assert.True(first.Zip(swapped, (a, b) => Math.Abs(a - b)).Max() > .01f);
+        Assert.True(first.Zip(single, (a, b) => Math.Abs(a - b)).Max() > .01f);
+    }
+
+    [Fact]
     public void GuitarAmpEngine_AllFactoryPresets_ProduceCleanBoundedStereoOutput()
     {
         float[] di = SyntheticGuitar.RenderChord([40, 47, 52], 0.5, new GuitarRenderOptions(SampleRate: SampleRate, Seed: 77));

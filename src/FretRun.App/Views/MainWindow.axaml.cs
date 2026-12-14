@@ -16,6 +16,11 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        SizeChanged += (_, e) =>
+        {
+            Classes.Set("narrow", e.NewSize.Width < 1190);
+            Classes.Set("short", e.NewSize.Height < 750);
+        };
         AddHandler(DragDrop.DropEvent, OnFileDrop);
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;

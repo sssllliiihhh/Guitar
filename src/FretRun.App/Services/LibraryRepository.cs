@@ -17,7 +17,18 @@ public sealed record LibrarySongEntry(
     double DurationSec,
     int BestScore,
     double BestAccuracy,
-    int BestStars);
+    int BestStars)
+{
+    public string DurationText => $"{(int)DurationSec / 60}:{(int)DurationSec % 60:D2}";
+    public string TuningLabel => TuningName switch
+    {
+        "Guitar Standard Tuning" => "E Standard",
+        "Guitar Dropped D Tuning" => "Drop D",
+        _ => TuningName
+    };
+    public string ScoreText => BestScore > 0 ? BestScore.ToString("N0") : "—";
+    public string AccuracyText => BestAccuracy > 0 ? $"{BestAccuracy:F0}%" : "";
+}
 
 public sealed record HighScoreEntry(
     long Id,

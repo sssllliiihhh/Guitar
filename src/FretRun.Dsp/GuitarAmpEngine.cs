@@ -100,39 +100,26 @@ internal struct BiquadFilter
 
 /// <summary>
 /// Real-time, zero-allocation electric guitar rig emulator with 2x oversampled tube/pedal nonlinearity:
-/// Noise Gate -> Compressor -> [2x Oversampled: Drive/Fuzz Pedal -> Multi-stage Soft-Knee Tube Amp Head with inter-stage Miller LPF]
-/// -> 3-Band Tone Stack + Presence -> Cabinet Speaker Simulator (FIR IR + smooth 3-pole Butterworth rolloff &amp; ice-pick tamer)
-/// -> Stereo Chorus/Phaser -> Warm Analog Ping-Pong Delay -> Warm Damped Reverb -> Soft Limiter.
-///
-/// Safe to invoke directly inside real-time audio callbacks (IAudioProcessor.Process).
+/// Two pedals -> amp and cabinet -> three stereo pedals -> limiter.
 /// </summary>
 public sealed class GuitarAmpEngine
 {
     private const int MaxIrTaps = 128;
     private const int IrMask = MaxIrTaps - 1;
-    private const int MaxDelaySamples = 96000;
-    private const int MaxModSamples = 4096;
-
     private readonly int _sampleRate;
-    private readonly int _osRate; // 2x oversampled rate for nonlinear stages (eliminates aliasing fizz!)
-    private volatile GuitarTonePreset _preset = TonePresetLibrary.CleanSparkle;
-    private int _presetVersion;
-    private int _appliedVersion = -1;
+    private readonly int _osRate;
 
-    // Gate & Compressor state
-    private float _gateEnv;
-    private float _gateGain = 1f;
-    private float _compEnv;
+    // Publish one snapshot so a callback never sees parameters for another model.
+    private sealed record Rig(GuitarTonePreset Preset, System.Collections.Immutable.ImmutableArray<PedalSettings> Slots,
+        PedalProcessor[] Processors);
+    private volatile Rig _rig = null!;
+    private Rig? _applied;
 
     // 2x Oversampling anti-aliasing filters (operating at _osRate)
     private float _osPrevIn;
     private BiquadFilter _osUpLpf;
     private BiquadFilter _osDownLpf;
 
-    // Pedal & inter-stage tube filters (operating at _osRate)
-    private BiquadFilter _pedalPreHpf;
-    private BiquadFilter _pedalMidHump;
-    private BiquadFilter _pedalToneLpf;
     private BiquadFilter _ampInputHpf;
     private BiquadFilter _ampPreClipLpf;
     private BiquadFilter _ampInterStageLpf;
@@ -160,31 +147,6 @@ public sealed class GuitarAmpEngine
     private BiquadFilter _cabLpf2;
     private BiquadFilter _cabLpf3;
 
-    // Modulation (Stereo Chorus / Phaser)
-    private readonly float[] _modDelay = new float[MaxModSamples];
-    private int _modWritePos;
-    private double _modPhase;
-    private float _phaserAp1, _phaserAp2, _phaserAp3, _phaserAp4;
-
-    // Stereo Ping-Pong Analog Delay
-    private readonly float[] _delayL = new float[MaxDelaySamples];
-    private readonly float[] _delayR = new float[MaxDelaySamples];
-    private int _delayWritePos;
-    private float _delayFbLpL;
-    private float _delayFbLpR;
-
-    // Stereo Freeverb Reverb (warmly damped comb + allpass filters)
-    private readonly float[][] _combBufL;
-    private readonly float[][] _combBufR;
-    private readonly int[] _combPosL = new int[4];
-    private readonly int[] _combPosR = new int[4];
-    private readonly float[] _combFilterL = new float[4];
-    private readonly float[] _combFilterR = new float[4];
-    private readonly float[][] _apBufL;
-    private readonly float[][] _apBufR;
-    private readonly int[] _apPosL = new int[2];
-    private readonly int[] _apPosR = new int[2];
-
     // Optional reference tone generator for Guided Tuner
     private volatile float _refToneHz;
     private volatile float _refToneGain;
@@ -194,29 +156,6 @@ public sealed class GuitarAmpEngine
     {
         _sampleRate = sampleRate > 0 ? sampleRate : 48000;
         _osRate = _sampleRate * 2;
-        double scale = _sampleRate / 44100.0;
-
-        int[] combLensL = [(int)(1116 * scale), (int)(1188 * scale), (int)(1277 * scale), (int)(1356 * scale)];
-        int[] combLensR = [(int)(1139 * scale), (int)(1211 * scale), (int)(1300 * scale), (int)(1379 * scale)];
-        int[] apLensL = [(int)(225 * scale), (int)(556 * scale)];
-        int[] apLensR = [(int)(248 * scale), (int)(579 * scale)];
-
-        _combBufL = new float[4][];
-        _combBufR = new float[4][];
-        for (int i = 0; i < 4; i++)
-        {
-            _combBufL[i] = new float[Math.Max(64, combLensL[i])];
-            _combBufR[i] = new float[Math.Max(64, combLensR[i])];
-        }
-
-        _apBufL = new float[2][];
-        _apBufR = new float[2][];
-        for (int i = 0; i < 2; i++)
-        {
-            _apBufL[i] = new float[Math.Max(32, apLensL[i])];
-            _apBufR[i] = new float[Math.Max(32, apLensR[i])];
-        }
-
         _osUpLpf.SetLowPass(_osRate, _sampleRate * 0.40, 0.7071);
         _osDownLpf.SetLowPass(_osRate, _sampleRate * 0.38, 0.7071);
 
@@ -225,12 +164,20 @@ public sealed class GuitarAmpEngine
 
     public bool MonitoringEnabled { get; set; } = true;
     public float MonitorVolume { get; set; } = 0.85f;
-    public GuitarTonePreset CurrentPreset => _preset;
+    public GuitarTonePreset CurrentPreset => _rig.Preset;
 
     public void SetPreset(GuitarTonePreset preset)
     {
-        _preset = preset ?? TonePresetLibrary.CleanSparkle;
-        Interlocked.Increment(ref _presetVersion);
+        preset ??= TonePresetLibrary.CleanSparkle;
+        var slots = preset.GetPedalboard();
+        var previous = _rig;
+        var processors = new PedalProcessor[GuitarTonePreset.SlotCount];
+        for (int i = 0; i < processors.Length; i++)
+        {
+            var last = previous?.Processors[i];
+            processors[i] = last?.Model == slots[i].Model ? last : new PedalProcessor(_sampleRate, slots[i].Model);
+        }
+        _rig = new Rig(preset, slots, processors);
     }
 
     public void SetReferenceTone(float hz, float gain = 0.22f)
@@ -296,59 +243,41 @@ public sealed class GuitarAmpEngine
             return;
         }
 
-        var preset = _preset;
-        int ver = Volatile.Read(ref _presetVersion);
-        if (ver != _appliedVersion)
+        var rig = _rig;
+        var preset = rig.Preset;
+        var slots = rig.Slots;
+        var fx = rig.Processors;
+        if (!ReferenceEquals(rig, _applied))
         {
             ConfigureFiltersForPreset(preset);
-            _appliedVersion = ver;
+            for (int slot = 0; slot < slots.Length; slot++)
+                fx[slot].Configure(slots[slot]);
+            _applied = rig;
         }
 
-        float gateThresh = MathF.Pow(10f, preset.GateThresholdDb / 20f);
         float outScale = preset.OutputGain * MonitorVolume;
-        int delaySamplesL = Math.Clamp((int)(_sampleRate * (preset.DelayTimeMs / 1000.0)), 64, MaxDelaySamples - 2);
-        int delaySamplesR = Math.Clamp((int)(delaySamplesL * 0.75f), 64, MaxDelaySamples - 2);
-        double modPhaseInc = 2.0 * Math.PI * Math.Clamp(preset.ModRateHz, 0.1f, 8f) / _sampleRate;
-        float reverbFb = Math.Clamp(0.64f + preset.ReverbRoomSize * 0.26f, 0.58f, 0.90f);
-
+        bool driveIntoAmp = slots[1].IsDrive && slots[1].Enabled;
         for (int i = 0; i < frames; i++)
         {
-            float x = monoInput[i];
-
-            // 1. Noise Gate
-            if (preset.GateEnabled)
-            {
-                float absX = MathF.Abs(x);
-                _gateEnv = absX > _gateEnv ? (0.85f * _gateEnv + 0.15f * absX) : (0.9992f * _gateEnv + 0.0008f * absX);
-                float targetGain = _gateEnv >= gateThresh ? 1f : (_gateEnv >= gateThresh * 0.5f ? (_gateEnv / gateThresh) : 0f);
-                float coeff = targetGain > _gateGain ? 0.08f : 0.003f;
-                _gateGain += (targetGain - _gateGain) * coeff;
-                x *= _gateGain;
-            }
-
-            // 2. Optical Compressor Pedal
-            if (preset.CompEnabled && preset.CompAmount > 0.01f)
-            {
-                float absX = MathF.Abs(x);
-                _compEnv = absX > _compEnv ? (0.96f * _compEnv + 0.04f * absX) : (0.9995f * _compEnv + 0.0005f * absX);
-                float thresh = 0.09f;
-                if (_compEnv > thresh)
-                {
-                    float over = _compEnv / thresh;
-                    float ratio = 1f + preset.CompAmount * 4.5f;
-                    x *= MathF.Pow(over, (1f / ratio) - 1f);
-                }
-
-                x *= 1f + preset.CompAmount * 0.75f;
-            }
+            float preL = monoInput[i], preR = preL;
+            fx[0].Process(ref preL, ref preR, slots[0]);
+            if (!driveIntoAmp) fx[1].Process(ref preL, ref preR, slots[1]);
+            float x = .5f * (preL + preR);
 
             // 3 & 4. 2x Oversampled Drive Pedal + Multi-stage Soft-Knee Tube Amp Head
             //        (2x linear interpolation -> anti-alias LPF -> nonlinear stages -> anti-alias LPF -> downsample)
             float midSample = 0.5f * (_osPrevIn + x);
             _osPrevIn = x;
 
-            float os0 = ProcessNonlinearStage(_osUpLpf.Process(midSample), preset);
-            float os1 = ProcessNonlinearStage(_osUpLpf.Process(x), preset);
+            float os0 = _osUpLpf.Process(midSample);
+            float os1 = _osUpLpf.Process(x);
+            if (driveIntoAmp)
+            {
+                os0 = fx[1].DriveIntoAmp(os0, slots[1]);
+                os1 = fx[1].DriveIntoAmp(os1, slots[1]);
+            }
+            os0 = ProcessAmpHead(os0, preset);
+            os1 = ProcessAmpHead(os1, preset);
             _ = _osDownLpf.Process(os0);
             float ampOut = _osDownLpf.Process(os1);
 
@@ -364,44 +293,9 @@ public sealed class GuitarAmpEngine
                 eq = ProcessCabinet(eq);
             }
 
-            // 6. Stereo Modulation (Chorus / Phaser)
-            float left = eq;
-            float right = eq;
-            if (preset.Modulation == ModulationType.Chorus && preset.ModMix > 0.005f)
-            {
-                ProcessChorus(eq, preset, modPhaseInc, out left, out right);
-            }
-            else if (preset.Modulation == ModulationType.Phaser && preset.ModMix > 0.005f)
-            {
-                ProcessPhaser(eq, preset, modPhaseInc, out left, out right);
-            }
-
-            // 7. Warm Analog Ping-Pong Delay
-            if (preset.DelayEnabled && preset.DelayMix > 0.005f)
-            {
-                int readL = (_delayWritePos - delaySamplesL + MaxDelaySamples) % MaxDelaySamples;
-                int readR = (_delayWritePos - delaySamplesR + MaxDelaySamples) % MaxDelaySamples;
-                float tapL = _delayL[readL];
-                float tapR = _delayR[readR];
-
-                // Darker analog bucket-brigade feedback low-pass
-                _delayFbLpL = 0.78f * _delayFbLpL + 0.22f * tapR;
-                _delayFbLpR = 0.78f * _delayFbLpR + 0.22f * tapL;
-
-                float fb = Math.Clamp(preset.DelayFeedback, 0f, 0.76f);
-                _delayL[_delayWritePos] = left + _delayFbLpL * fb;
-                _delayR[_delayWritePos] = right + _delayFbLpR * fb;
-                _delayWritePos = (_delayWritePos + 1) % MaxDelaySamples;
-
-                left += tapL * preset.DelayMix;
-                right += tapR * preset.DelayMix;
-            }
-
-            // 8. Warm Damped Stereo Reverb
-            if (preset.ReverbEnabled && preset.ReverbMix > 0.005f)
-            {
-                ProcessReverb(left, right, reverbFb, preset.ReverbMix, out left, out right);
-            }
+            float left = eq, right = eq;
+            for (int slot = GuitarTonePreset.BeforeAmp; slot < slots.Length; slot++)
+                fx[slot].Process(ref left, ref right, slots[slot]);
 
             // 9. Master Output + Transparent Soft-Knee Safety Limiter
             float outL = SoftTubeClip(left * outScale * 1.05f) * 0.90f;
@@ -413,50 +307,6 @@ public sealed class GuitarAmpEngine
     }
 
     // Runs at 2x oversampled rate (_osRate) for alias-free, smooth analog overdrive & distortion.
-    private float ProcessNonlinearStage(float x, GuitarTonePreset p)
-    {
-        if (p.Pedal != PedalType.None)
-        {
-            x = ProcessDrivePedal(x, p);
-        }
-
-        return ProcessAmpHead(x, p);
-    }
-
-    private float ProcessDrivePedal(float x, GuitarTonePreset p)
-    {
-        float drive = Math.Clamp(p.PedalDrive, 0f, 1f);
-        float level = Math.Clamp(p.PedalLevel, 0.1f, 1.5f);
-
-        switch (p.Pedal)
-        {
-            case PedalType.CleanBoost:
-                return SoftTubeClip(x * (1f + drive * 1.8f)) * level;
-
-            case PedalType.TubeScreamer:
-                // Classic warm TS808 soft diode clipping with 720 Hz mid focus + clean blend
-                float pre = _pedalMidHump.Process(_pedalPreHpf.Process(x));
-                float driven = SoftTubeClip(pre * (1.8f + drive * 6.5f));
-                float mixed = driven * 0.78f + pre * 0.22f;
-                return _pedalToneLpf.Process(mixed) * level;
-
-            case PedalType.RatDistortion:
-                // Warm-edged op-amp grunge distortion (asymmetric soft-hard knee, no digital buzz)
-                float ratPre = _pedalPreHpf.Process(x) * (2.4f + drive * 11.0f);
-                float clipped = MathF.Atan(ratPre * 1.15f + 0.08f) * 0.6366f - 0.05f;
-                return _pedalToneLpf.Process(clipped) * level * 0.88f;
-
-            case PedalType.BigMuffFuzz:
-                // Thick, wooly dual-stage transistor fuzz with smooth top-end rolloff
-                float s1 = SoftTubeClip(x * (2.8f + drive * 10.0f) + 0.06f) - 0.058f;
-                float s2 = SoftTubeClip(s1 * (2.0f + drive * 5.0f) - 0.05f) + 0.048f;
-                return _pedalToneLpf.Process(s2) * level * 0.82f;
-
-            default:
-                return x;
-        }
-    }
-
     private float ProcessAmpHead(float x, GuitarTonePreset p)
     {
         float g = Math.Clamp(p.AmpGain, 0f, 1f);
@@ -515,7 +365,7 @@ public sealed class GuitarAmpEngine
     /// Smooth soft-knee algebraic tube waveshaper: x / sqrt(1 + x^2).
     /// Produces rounder, warmer harmonic saturation than hard tanh/clipping.
     /// </summary>
-    private static float SoftTubeClip(float x) => x / MathF.Sqrt(1f + x * x);
+    internal static float SoftTubeClip(float x) => x / MathF.Sqrt(1f + x * x);
 
     private float ProcessCabinet(float x)
     {
@@ -545,121 +395,8 @@ public sealed class GuitarAmpEngine
         return y;
     }
 
-    private void ProcessChorus(float x, GuitarTonePreset p, double phaseInc, out float left, out float right)
-    {
-        _modDelay[_modWritePos] = x;
-
-        float lfoL = MathF.Sin((float)_modPhase);
-        float lfoR = MathF.Cos((float)_modPhase);
-        _modPhase += phaseInc;
-        if (_modPhase > 2.0 * Math.PI) _modPhase -= 2.0 * Math.PI;
-
-        float baseDelay = _sampleRate * 0.015f;
-        float sweep = _sampleRate * 0.0055f * p.ModDepth;
-
-        float wetL = ReadModDelay(baseDelay + lfoL * sweep);
-        float wetR = ReadModDelay(baseDelay + lfoR * sweep);
-
-        _modWritePos = (_modWritePos + 1) % MaxModSamples;
-
-        float mix = Math.Clamp(p.ModMix, 0f, 0.8f);
-        left = x * (1f - mix * 0.5f) + wetL * mix;
-        right = x * (1f - mix * 0.5f) + wetR * mix;
-    }
-
-    private float ReadModDelay(float delaySamples)
-    {
-        float readPos = _modWritePos - delaySamples;
-        while (readPos < 0) readPos += MaxModSamples;
-        int i0 = (int)readPos % MaxModSamples;
-        int i1 = (i0 + 1) % MaxModSamples;
-        float frac = readPos - MathF.Floor(readPos);
-        return _modDelay[i0] * (1f - frac) + _modDelay[i1] * frac;
-    }
-
-    private void ProcessPhaser(float x, GuitarTonePreset p, double phaseInc, out float left, out float right)
-    {
-        float lfo = 0.5f * (1f + MathF.Sin((float)_modPhase));
-        _modPhase += phaseInc;
-        if (_modPhase > 2.0 * Math.PI) _modPhase -= 2.0 * Math.PI;
-
-        float minF = 240f;
-        float maxF = 1500f * (0.4f + 0.6f * p.ModDepth);
-        float f = minF + (maxF - minF) * lfo;
-        float a = (1f - MathF.Tan(MathF.PI * f / _sampleRate)) / (1f + MathF.Tan(MathF.PI * f / _sampleRate));
-        a = Math.Clamp(a, -0.95f, 0.95f);
-
-        float y = AllPass1(x, a, ref _phaserAp1);
-        y = AllPass1(y, a, ref _phaserAp2);
-        y = AllPass1(y, a, ref _phaserAp3);
-        y = AllPass1(y, a, ref _phaserAp4);
-
-        float mix = Math.Clamp(p.ModMix, 0f, 0.75f);
-        left = x * (1f - mix * 0.5f) + y * mix;
-        right = x * (1f - mix * 0.5f) - y * mix * 0.7f;
-    }
-
-    private static float AllPass1(float x, float a, ref float state)
-    {
-        float y = -a * x + state;
-        state = x + a * y;
-        return y;
-    }
-
-    private void ProcessReverb(float inL, float inR, float fb, float wetMix, out float outL, out float outR)
-    {
-        float mono = (inL + inR) * 0.25f;
-        float sumL = 0f;
-        float sumR = 0f;
-        const float damp = 0.52f; // Warmly damped reverb tail (never metallic!)
-
-        for (int c = 0; c < 4; c++)
-        {
-            float[] bL = _combBufL[c];
-            int pL = _combPosL[c];
-            float yL = bL[pL];
-            _combFilterL[c] = yL * (1f - damp) + _combFilterL[c] * damp;
-            bL[pL] = mono + _combFilterL[c] * fb;
-            _combPosL[c] = (pL + 1) % bL.Length;
-            sumL += yL;
-
-            float[] bR = _combBufR[c];
-            int pR = _combPosR[c];
-            float yR = bR[pR];
-            _combFilterR[c] = yR * (1f - damp) + _combFilterR[c] * damp;
-            bR[pR] = mono + _combFilterR[c] * fb;
-            _combPosR[c] = (pR + 1) % bR.Length;
-            sumR += yR;
-        }
-
-        for (int a = 0; a < 2; a++)
-        {
-            sumL = ReverbAllPass(_apBufL[a], ref _apPosL[a], sumL);
-            sumR = ReverbAllPass(_apBufR[a], ref _apPosR[a], sumR);
-        }
-
-        float wet = Math.Clamp(wetMix, 0f, 0.85f);
-        outL = inL * (1f - wet * 0.35f) + sumL * wet;
-        outR = inR * (1f - wet * 0.35f) + sumR * wet;
-    }
-
-    private static float ReverbAllPass(float[] buf, ref int pos, float input)
-    {
-        float delayed = buf[pos];
-        float output = -input + delayed;
-        buf[pos] = input + delayed * 0.5f;
-        pos = (pos + 1) % buf.Length;
-        return output;
-    }
-
     private void ConfigureFiltersForPreset(GuitarTonePreset p)
     {
-        // Pedal & pre-clip filters run at 2x oversampled rate (_osRate)
-        _pedalPreHpf.SetHighPass(_osRate, p.Pedal == PedalType.TubeScreamer ? 260.0 : 85.0);
-        _pedalMidHump.SetPeaking(_osRate, 720.0, 1.0, p.Pedal == PedalType.TubeScreamer ? 4.8 : 0.0);
-        double pedalCutoff = 1300.0 + Math.Clamp(p.PedalTone, 0f, 1f) * 3400.0;
-        _pedalToneLpf.SetLowPass(_osRate, pedalCutoff, 0.707);
-
         _ampInputHpf.SetHighPass(_osRate, p.Amp == AmpModel.ModernHighGain ? 110.0 : 65.0);
         // Gentle pre-clip & inter-stage Miller capacitance rolloff eliminates harsh digital distortion fizz!
         _ampPreClipLpf.SetLowPass(_osRate, p.Amp == AmpModel.AcousticPreamp ? 8500.0 : 5200.0, 0.707);
@@ -778,9 +515,7 @@ public sealed class GuitarAmpEngine
 
     public void Reset()
     {
-        _gateEnv = 0f;
-        _gateGain = 1f;
-        _compEnv = 0f;
+        foreach (var pedal in _rig.Processors) pedal.Reset();
         _osPrevIn = 0f;
         _tubeSagEnv = 0f;
         _dcPrevX = 0f;
@@ -788,24 +523,5 @@ public sealed class GuitarAmpEngine
         _osUpLpf.Reset();
         _osDownLpf.Reset();
         Array.Clear(_irRing);
-        Array.Clear(_modDelay);
-        Array.Clear(_delayL);
-        Array.Clear(_delayR);
-        _delayFbLpL = 0f;
-        _delayFbLpR = 0f;
-        _phaserAp1 = _phaserAp2 = _phaserAp3 = _phaserAp4 = 0f;
-        for (int i = 0; i < 4; i++)
-        {
-            Array.Clear(_combBufL[i]);
-            Array.Clear(_combBufR[i]);
-            _combFilterL[i] = 0f;
-            _combFilterR[i] = 0f;
-        }
-
-        for (int i = 0; i < 2; i++)
-        {
-            Array.Clear(_apBufL[i]);
-            Array.Clear(_apBufR[i]);
-        }
     }
 }

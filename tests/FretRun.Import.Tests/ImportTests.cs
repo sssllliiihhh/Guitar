@@ -10,6 +10,28 @@ namespace FretRun.Import.Tests;
 public sealed class ImportTests
 {
     [Fact]
+    public void DemoBacking_OnlyOmitsNotesFromTheSelectedGuitar()
+    {
+        const string score = """
+            \title "Duet"
+            .
+            \track "Guitar"
+            :4 0.6 0.5 0.4 0.3
+            \track "Second"
+            :4 0.2 0.1 0.2 0.1
+            """;
+        var first = TabImporter.LoadFromAlphaTex(score, 0, omitSelectedFromBacking: true);
+        var second = TabImporter.LoadFromAlphaTex(score, 1, omitSelectedFromBacking: true);
+        // AlphaTab emits the first note of each instrument on channels 0 and 2.
+        byte[] lowE = [0x90, 40], highB = [0x92, 59], tempo = [0xff, 0x51];
+        Assert.True(first.BackingMidiBytes.AsSpan().IndexOf(lowE) < 0);
+        Assert.True(first.BackingMidiBytes.AsSpan().IndexOf(highB) >= 0);
+        Assert.True(second.BackingMidiBytes.AsSpan().IndexOf(lowE) >= 0);
+        Assert.True(second.BackingMidiBytes.AsSpan().IndexOf(highB) < 0);
+        Assert.True(first.BackingMidiBytes.AsSpan().IndexOf(tempo) >= 0);
+    }
+
+    [Fact]
     public void AlphaTex_OpenStrings_VerifiesStringIndexingAndMidiMapping()
     {
         var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.OpenStringsWarmup, generateBackingMidi: true);

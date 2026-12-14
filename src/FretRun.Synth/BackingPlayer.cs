@@ -110,6 +110,7 @@ public sealed class BackingPlayer
     private bool _hasSoundFont;
     private float _volume = 0.65f;
     private bool _enabled = true;
+    private float _speed = 1;
 
     public BackingPlayer(int sampleRate = 48000)
     {
@@ -169,10 +170,7 @@ public sealed class BackingPlayer
 
     public void SetSpeed(double speed)
     {
-        if (_sequencer is not null)
-        {
-            _sequencer.Speed = (float)Math.Clamp(speed, 0.25, 1.5);
-        }
+        _speed = (float)Math.Clamp(speed, 0.25, 1.5);
     }
 
     public void Seek(double seconds)
@@ -184,6 +182,8 @@ public sealed class BackingPlayer
 
         _sequencer.Stop();
         _sequencer.Play(_midiFile, loop: false);
+        // The destination is in song seconds, independent of the practice tempo.
+        _sequencer.Speed = 1;
 
         // Fast-forward sequencer silently to match Riff Repeater loop start.
         int skipFrames = (int)Math.Max(0, seconds * _sampleRate);
@@ -206,21 +206,26 @@ public sealed class BackingPlayer
     /// </summary>
     public void MixStereo(Span<float> stereoOutput, bool isPaused)
     {
-        if (!_enabled || !_hasSoundFont || _sequencer is null || _midiFile is null || isPaused || _volume <= 0.001f)
+        if (!_hasSoundFont || _sequencer is null || _midiFile is null || isPaused)
         {
             return;
         }
 
-        int frames = Math.Min(stereoOutput.Length / 2, _leftScratch.Length);
-        var left = _leftScratch.AsSpan(0, frames);
-        var right = _rightScratch.AsSpan(0, frames);
-        _sequencer.Render(left, right);
-
-        float vol = _volume;
-        for (int i = 0; i < frames; i++)
+        if (_sequencer.Speed != _speed) _sequencer.Speed = _speed;
+        // Keep MIDI time moving even while the backing is muted.
+        while (stereoOutput.Length >= 2)
         {
-            stereoOutput[i * 2] += left[i] * vol;
-            stereoOutput[i * 2 + 1] += right[i] * vol;
+            int frames = Math.Min(stereoOutput.Length / 2, _leftScratch.Length);
+            var left = _leftScratch.AsSpan(0, frames);
+            var right = _rightScratch.AsSpan(0, frames);
+            _sequencer.Render(left, right);
+            float vol = _enabled ? _volume : 0;
+            for (int i = 0; i < frames; i++)
+            {
+                stereoOutput[i * 2] += left[i] * vol;
+                stereoOutput[i * 2 + 1] += right[i] * vol;
+            }
+            stereoOutput = stereoOutput[(frames * 2)..];
         }
     }
 }

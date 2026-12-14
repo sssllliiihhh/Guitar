@@ -32,7 +32,8 @@ public sealed record SessionConfig(
     RiffRepeaterConfig? RiffRepeater = null,
     bool GuitarMonitoringEnabled = true,
     float GuitarMonitorVolume = 0.85f,
-    GuitarTonePreset? TonePreset = null);
+    GuitarTonePreset? TonePreset = null,
+    bool SynthesizeGuitar = false);
 
 /// <summary>
 /// Orchestrates live or virtual gameplay:
@@ -51,6 +52,7 @@ public sealed class GameSession : IDisposable
     private readonly GuitarAmpEngine _amp;
     private readonly BackingPlayer _backing;
     private readonly Metronome _metronome;
+    private readonly DemoGuitarTrack? _demoTrack;
     private readonly DynamicDifficultyTracker _difficultyTracker;
     private readonly Channel<JudgeEvent> _eventChannel;
     private readonly RtAudioProcessor _rtProcessor;
@@ -65,6 +67,7 @@ public sealed class GameSession : IDisposable
     private volatile float _inputPeakLevel;
     private double _currentSpeed;
     private int _repeaterLoopsCompleted;
+    private int _transportBusy;
 
     // Track last chord verification / technique window
     private double _referencePluckStrength = 1.0;
@@ -127,6 +130,8 @@ public sealed class GameSession : IDisposable
             }
         }
 
+        if (config.SynthesizeGuitar)
+            _demoTrack = new DemoGuitarTrack(_activeEvents, sr);
         _judge = new Judge(song, config.Judge, _activeEvents);
         _eventChannel = Channel.CreateUnbounded<JudgeEvent>(new UnboundedChannelOptions
         {
@@ -278,8 +283,17 @@ public sealed class GameSession : IDisposable
     {
         double clamped = Math.Clamp(speed, 0.5, 1.0);
         Volatile.Write(ref _currentSpeed, clamped);
-        _clock.Speed = clamped;
-        _backing.SetSpeed(clamped);
+    }
+
+    private double ApplyBlockSpeed()
+    {
+        double speed = CurrentSpeed;
+        if (_clock.Speed != speed)
+        {
+            _clock.Speed = speed;
+            _backing.SetSpeed(speed);
+        }
+        return speed;
     }
 
     /// <summary>
@@ -288,25 +302,38 @@ public sealed class GameSession : IDisposable
     public void SeekToSeconds(double seconds)
     {
         double clamped = Math.Clamp(seconds, 0.0, Math.Max(0.0, _song.DurationSec));
-        _pendingChordIdx = -1;
-        _inputRing.Clear();
-        _dsp.Reset();
-        _metronome.Reset();
-        _amp.Reset();
-
         _judge.SeekToTime(clamped);
-        _clock.SeekToSeconds(clamped);
-        _backing.Seek(clamped);
+        Reposition(clamped);
+    }
 
-        if (_backend is FileBackend fb)
+    private void Reposition(double seconds)
+    {
+        // MIDI fast-forward must not race the audio callback or advance the chart.
+        // Only the control/DSP thread waits. The callback emits silence while seeking.
+        var wait = new SpinWait();
+        while (Interlocked.CompareExchange(ref _transportBusy, 1, 0) != 0) wait.SpinOnce();
+        try
         {
-            fb.SeekSeconds(clamped / Math.Max(0.25, CurrentSpeed));
+            _pendingChordIdx = -1;
+            _inputRing.Clear();
+            _dsp.Reset();
+            _amp.Reset();
+            _metronome.Reset();
+            _clock.IsWaiting = false;
+            _backing.Seek(seconds);
+            _clock.SeekToSeconds(seconds);
+            if (_backend is FileBackend { IsRealTime: true } fb)
+                fb.SeekSeconds(seconds / CurrentSpeed);
+        }
+        finally
+        {
+            Volatile.Write(ref _transportBusy, 0);
         }
     }
 
     public SessionResult Stop()
     {
-        if (!_isRunning)
+        if (!_isRunning && _cts is null)
         {
             return _judge.BuildResultSnapshot();
         }
@@ -542,14 +569,7 @@ public sealed class GameSession : IDisposable
             .ToList();
 
         _judge = new Judge(_song, _config.Judge, loopEvents.Count > 0 ? loopEvents : _activeEvents);
-        _pendingChordIdx = -1;
-        _clock.SeekToSeconds(rr.LoopStartSec);
-        _backing.Seek(rr.LoopStartSec);
-        _metronome.Reset();
-        if (_backend is FileBackend fbLoop && fbLoop.IsRealTime)
-        {
-            fbLoop.SeekSeconds(rr.LoopStartSec / Math.Max(0.25, CurrentSpeed));
-        }
+        Reposition(rr.LoopStartSec);
     }
 
     private (double Bpm, int BeatsPerMeasure) GetTempoAt(double songSec)
@@ -581,10 +601,44 @@ public sealed class GameSession : IDisposable
     // RT-SAFE audio callback: zero heap allocations, zero locks, zero LINQ.
     private sealed class RtAudioProcessor(GameSession session) : IAudioProcessor
     {
+        private readonly float[] _demoBuffer = session._demoTrack is null ? [] : new float[8192];
+
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
+            if (Interlocked.CompareExchange(ref session._transportBusy, 1, 0) != 0)
+            {
+                output.Clear();
+                return;
+            }
+            try
+            {
+                while (input.Length > 8192)
+                {
+                    ProcessBlock(input[..8192], output[..16384]);
+                    input = input[8192..];
+                    output = output[16384..];
+                }
+                ProcessBlock(input, output);
+            }
+            finally
+            {
+                Volatile.Write(ref session._transportBusy, 0);
+            }
+        }
+
+        private void ProcessBlock(ReadOnlySpan<float> input, Span<float> output)
+        {
+            // Apply speed once at the block boundary, including changes made mid-note.
+            double speed = session.ApplyBlockSpeed();
+            double songSec = session._clock.Seconds;
             bool clockPaused = session._clock.IsPaused;
             bool muted = session._inputMuted || clockPaused;
+            if (!clockPaused && session._demoTrack is { } demo)
+            {
+                var buffer = _demoBuffer.AsSpan(0, input.Length);
+                demo.Render(buffer, songSec, speed);
+                input = buffer;
+            }
             if (!muted)
             {
                 session._inputRing.Write(input);
@@ -606,7 +660,6 @@ public sealed class GameSession : IDisposable
                 session._inputPeakLevel = 0f;
             }
 
-            double songSec = session._clock.Seconds;
             bool paused = clockPaused || session._clock.IsWaiting;
 
             output.Clear();
@@ -616,12 +669,14 @@ public sealed class GameSession : IDisposable
                 return;
             }
 
+            // Keep the judge and end-of-song check advancing even with input muted.
+            if (muted) session._inputRing.Write(output[..input.Length]);
             session._backing.MixStereo(output, paused);
 
             if (!paused)
             {
                 var (bpm, beats) = session.GetTempoAt(songSec);
-                session._metronome.MixStereo(output, songSec, bpm, beats, session._clock.Speed);
+                session._metronome.MixStereo(output, songSec, bpm, beats, speed);
             }
 
             // Real-time guitar amp + pedals + cabinet IR + FX output to speakers (RT-safe, zero allocations).
@@ -639,6 +694,7 @@ public sealed class GameSession : IDisposable
     {
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
+            session.ApplyBlockSpeed();
             session._inputRing.Write(input);
             session._clock.AdvanceSamples(input.Length);
             output.Clear();

@@ -11,7 +11,7 @@ using NAudio.Wave;
 namespace FretRun.Engine;
 
 /// <summary>
-/// Standalone real-time song preview player: synthesizes the selected song's guitar track
+/// Standalone real-time song preview player: samples the selected song's guitar track
 /// (via DemoGuitarSynth) and processes it LIVE through GuitarAmpEngine (pedals, amp head, cabinet IR, FX)
 /// plus optional MeltySynth SoundFont backing track, outputting directly to PC speakers.
 /// Supports Play / Pause / Stop / Seek and real-time preset/knob auditioning while listening!

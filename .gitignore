@@ -28,6 +28,7 @@ artifacts/
 *.ogg
 *.wav
 !testdata/**/*.wav
+!docs/electric-guitar.wav
 
 ## OS
 .DS_Store

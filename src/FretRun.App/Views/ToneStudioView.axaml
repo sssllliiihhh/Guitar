@@ -1,0 +1,223 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FretRun.App.ViewModels"
+             xmlns:views="using:FretRun.App.Views"
+             xmlns:core="using:FretRun.Core"
+             xmlns:ctrl="using:FretRun.App.Controls"
+             x:Class="FretRun.App.Views.ToneStudioView"
+             x:DataType="vm:MainWindowViewModel">
+  <UserControl.Styles>
+    <Style Selector="ctrl|RotaryKnob">
+      <Setter Property="ToolTip.Tip" Value="Тяните вверх или вниз, крутите колёсико или нажимайте стрелки. Двойной щелчок сбрасывает значение." />
+    </Style>
+    <Style Selector="Button.stage">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="7,3" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style Selector="Button.stage.on">
+      <Setter Property="Foreground" Value="{StaticResource Mint}" />
+    </Style>
+    <Style Selector="Button.stomp">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" Background="Transparent" />
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.stomp:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.stomp:pointerover">
+      <Setter Property="Opacity" Value="0.85" />
+    </Style>
+    <Style Selector="Button.stomp:pressed">
+      <Setter Property="RenderTransform" Value="translateY(3px)" />
+    </Style>
+    <Style Selector="Grid.models ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="ItemTemplate">
+        <DataTemplate x:DataType="x:Object">
+          <TextBlock Text="{Binding Converter={x:Static views:ToneStudioView.ModelLabel}}" ToolTip.Tip="{Binding Converter={x:Static views:ToneStudioView.ModelLabel}}" TextTrimming="CharacterEllipsis" />
+        </DataTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Window.narrow Grid.models ComboBox">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Padding" Value="6,4,0,4" />
+    </Style>
+    <Style Selector="Grid.models TextBlock.caption">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.choice">
+      <Setter Property="Background" Value="{StaticResource Surface}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+    </Style>
+    <Style Selector="Border.choice:pointerover, Border.choice:focus-visible">
+      <Setter Property="Background" Value="#203730" />
+      <Setter Property="BorderBrush" Value="{StaticResource Mint}" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="9">
+    <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+      <StackPanel>
+        <TextBlock Classes="title" Text="Тон и эффекты" />
+        <TextBlock Text="{Binding ToneStudioSongHeader}" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Content="К игре" Command="{Binding NavigateCommand}" CommandParameter="Play" IsVisible="{Binding IsSessionActive}" />
+        <Button Content="{Binding PreviewButtonText}" Command="{Binding ToggleSongPreviewCommand}" IsEnabled="{Binding CanLaunchSong}" />
+        <Button Command="{Binding StopSongPreviewCommand}" ToolTip.Tip="Остановить" Padding="9">
+          <Path Classes="icon" Fill="{StaticResource Muted}" Data="M5 5H15V15H5Z" />
+        </Button>
+        <Button Content="{Binding JamButtonText}" Command="{Binding ToggleLiveJamMonitorCommand}" />
+        <Button Classes="primary" Content="Сохранить" Command="{Binding SaveToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" />
+      </StackPanel>
+    </Grid>
+    <Border Grid.Row="1" Classes="card" Padding="12,8">
+      <Grid ColumnDefinitions="Auto,2*,Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
+        <TextBlock Text="Пресет" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+        <ComboBox Grid.Column="1" ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" HorizontalAlignment="Stretch">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="core:GuitarTonePreset">
+              <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <Button Grid.Column="2" Content="Автоподбор" Command="{Binding AutoMatchToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" />
+        <CheckBox Grid.Column="3" Content="В колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="6,0" />
+        <TextBlock Grid.Column="4" Text="Мастер" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+        <Slider Height="36" Grid.Column="5" Minimum="0" Maximum="1.4" Value="{Binding GuitarMonitorVolume}" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="6" Text="{Binding PreviewTimeText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}" />
+      </Grid>
+    </Border>
+    <Grid Grid.Row="2" Classes="models" ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="12">
+      <TextBlock Classes="caption" Text="Усилитель" />
+      <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableAmps}" SelectedItem="{Binding SelectedAmp}" />
+      <TextBlock Grid.Column="2" Classes="caption" Text="Кабинет" />
+      <ComboBox Grid.Column="3" ItemsSource="{Binding AvailableCabinets}" SelectedItem="{Binding SelectedCabinet}" />
+      <ToggleButton Grid.Column="4" IsChecked="{Binding CatalogOpen}" CornerRadius="8" Padding="16,8" Cursor="Hand">
+        <Grid>
+          <TextBlock Text="＋  Каталог педалей" IsVisible="{Binding !CatalogOpen}" />
+          <TextBlock Text="←  К усилителю" IsVisible="{Binding CatalogOpen}" />
+        </Grid>
+      </ToggleButton>
+    </Grid>
+
+    <Viewbox Grid.Row="3" MaxWidth="1536" Stretch="Uniform">
+      <Canvas x:Name="Surface" Width="1024" Height="528" Background="#101217">
+        <Canvas IsVisible="{Binding !CatalogOpen}" Width="1024" Height="254">
+          <Canvas Canvas.Left="12" Width="692" Height="254">
+            <ctrl:StudioHardware Part="Amp" Amp="{Binding SelectedAmp}" Width="692" Height="254" />
+            <ctrl:StudioHardware Part="Meter" Level="{Binding StudioLevel}" Canvas.Left="555" Canvas.Top="57" Width="86" Height="48" ToolTip.Tip="Уровень входа гитары и предпрослушивания" />
+            <StackPanel Orientation="Horizontal" Canvas.Left="85" Canvas.Top="128">
+              <ctrl:RotaryKnob Width="82" Height="90" Label="GAIN" Value="{Binding AmpGain}" Minimum="0" Maximum="1" DefaultValue="0.4" ValueFormat="10" />
+              <ctrl:RotaryKnob Width="82" Height="90" Label="BASS" Value="{Binding AmpBass}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" />
+              <ctrl:RotaryKnob Width="82" Height="90" Label="MID" Value="{Binding AmpMid}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" />
+              <ctrl:RotaryKnob Width="82" Height="90" Label="TREBLE" Value="{Binding AmpTreble}" Minimum="0" Maximum="1" DefaultValue="0.55" ValueFormat="10" />
+              <ctrl:RotaryKnob Width="82" Height="90" Label="PRESENCE" Value="{Binding AmpPresence}" Minimum="0" Maximum="1" DefaultValue="0.5" ValueFormat="10" />
+              <ctrl:RotaryKnob Width="82" Height="90" Label="OUTPUT" Value="{Binding ToneOutputGain}" Minimum="0.2" Maximum="1.4" DefaultValue="0.85" ValueFormat="10" />
+            </StackPanel>
+          </Canvas>
+          <ctrl:StudioHardware Part="Cabinet" Cabinet="{Binding SelectedCabinet}" Canvas.Left="720" Width="292" Height="254" />
+        </Canvas>
+        <Grid Width="1024" Height="256" IsVisible="{Binding CatalogOpen}" RowDefinitions="Auto,*">
+          <TextBlock Text="Перетащите педаль на нужное место или нажмите на модель, чтобы заменить выделенную педаль."
+                     FontSize="14" Foreground="{StaticResource Muted}" Margin="4,1,0,6" />
+          <ItemsControl Grid.Row="1" ItemsSource="{Binding PedalCatalog}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><UniformGrid Columns="8" /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:PedalOption">
+                <Border Classes="choice" CornerRadius="10" BorderThickness="1" Margin="4" Cursor="Hand"
+                        AutomationProperties.Name="{Binding Name}" Focusable="True"
+                        PointerPressed="StartPedalGesture" KeyDown="ChooseByKey">
+                  <StackPanel VerticalAlignment="Center" Spacing="6">
+                    <Viewbox Height="71">
+                      <ctrl:StudioHardware Part="Thumbnail" Model="{Binding Model}" Width="172" Height="232" />
+                    </Viewbox>
+                    <TextBlock Text="{Binding Name}" HorizontalAlignment="Center" FontSize="13" FontWeight="SemiBold" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Grid>
+
+        <ctrl:StudioHardware Part="Pedalboard" Canvas.Top="264" Width="1024" Height="264" />
+        <ItemsControl x:Name="Slots" Canvas.Left="7" Canvas.Top="278" Width="1010" Height="232" ItemsSource="{Binding Pedals}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate><UniformGrid Columns="5" /></ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:PedalSlot">
+              <Grid Width="172" Height="232" Background="Transparent" HorizontalAlignment="Center"
+                    PointerPressed="StartPedalGesture" Cursor="Hand" Focusable="True"
+                    KeyDown="ChooseByKey" AutomationProperties.Name="{Binding Option.Name}">
+                <ctrl:StudioHardware Part="Pedal" Model="{Binding Option.Model}" />
+                <Border Height="54" VerticalAlignment="Center" Background="Transparent"
+                        ToolTip.Tip="Нажмите, чтобы выбрать модель. Потяните для обмена местами." />
+                <ItemsControl ItemsSource="{Binding Dials}" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <StackPanel Orientation="Horizontal" Spacing="{Binding DialSpacing}" />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PedalDial">
+                      <ctrl:RotaryKnob Label="{Binding Spec.Label}" Minimum="{Binding Spec.Min}" Maximum="{Binding Spec.Max}"
+                                       DefaultValue="{Binding Spec.Default}" ValueFormat="{Binding Spec.Format}" Value="{Binding Value}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Canvas IsVisible="{Binding Occupied}">
+                  <Button Classes="stomp" Canvas.Left="{Binding SwitchOffset}" Canvas.Top="142" Command="{Binding ToggleCommand}"
+                          AutomationProperties.Name="{Binding Option.Name}" ToolTip.Tip="Включить или отключить эффект">
+                    <ctrl:StudioHardware Part="Switch" Active="{Binding Enabled}" Width="64" Height="76" />
+                  </Button>
+                  <Button Classes="stomp" IsVisible="{Binding IsDual}" Canvas.Left="94" Canvas.Top="142" Command="{Binding ToggleCompressorCommand}"
+                          AutomationProperties.Name="Компрессор" ToolTip.Tip="Компрессор">
+                    <ctrl:StudioHardware Part="Switch" Active="{Binding Compressor}" Width="64" Height="76" />
+                  </Button>
+                </Canvas>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Border Width="184" Height="244" Canvas.Left="{Binding SelectionLeft}" Canvas.Top="272" CornerRadius="14" IsHitTestVisible="False"
+                BorderBrush="{StaticResource Mint}" BorderThickness="2" IsVisible="{Binding CatalogOpen}" />
+        <Border x:Name="DropMark" Width="184" Height="244" Canvas.Top="272" CornerRadius="14" IsHitTestVisible="False"
+                BorderBrush="#FFF2BB" Background="#44FFF2BB" BorderThickness="3" IsVisible="False" />
+        <Viewbox x:Name="DragPreview" Width="90" Height="122" IsVisible="False" Opacity=".92" IsHitTestVisible="False">
+          <ctrl:StudioHardware x:Name="Ghost" Part="Thumbnail" Width="172" Height="232" />
+        </Viewbox>
+      </Canvas>
+    </Viewbox>
+    <Viewbox Grid.Row="4" StretchDirection="DownOnly">
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <TextBlock Text="Вход" VerticalAlignment="Center" FontSize="12" />
+        <TextBlock Text="→" VerticalAlignment="Center" Foreground="#707685" />
+        <Button Classes="stage" Classes.on="{Binding Pedals[0].IsActive}" Content="{Binding Pedals[0].ChainLabel}" Command="{Binding Pedals[0].ToggleCommand}" IsEnabled="{Binding Pedals[0].Occupied}" />
+        <TextBlock Text="→" VerticalAlignment="Center" Foreground="#707685" />
+        <Button Classes="stage" Classes.on="{Binding Pedals[1].IsActive}" Content="{Binding Pedals[1].ChainLabel}" Command="{Binding Pedals[1].ToggleCommand}" IsEnabled="{Binding Pedals[1].Occupied}" />
+        <TextBlock Text="→   Усилитель   →   Кабинет" VerticalAlignment="Center" FontSize="12" />
+        <TextBlock Text="→" VerticalAlignment="Center" Foreground="#707685" />
+        <Button Classes="stage" Classes.on="{Binding Pedals[2].IsActive}" Content="{Binding Pedals[2].ChainLabel}" Command="{Binding Pedals[2].ToggleCommand}" IsEnabled="{Binding Pedals[2].Occupied}" />
+        <TextBlock Text="→" VerticalAlignment="Center" Foreground="#707685" />
+        <Button Classes="stage" Classes.on="{Binding Pedals[3].IsActive}" Content="{Binding Pedals[3].ChainLabel}" Command="{Binding Pedals[3].ToggleCommand}" IsEnabled="{Binding Pedals[3].Occupied}" />
+        <TextBlock Text="→" VerticalAlignment="Center" Foreground="#707685" />
+        <Button Classes="stage" Classes.on="{Binding Pedals[4].IsActive}" Content="{Binding Pedals[4].ChainLabel}" Command="{Binding Pedals[4].ToggleCommand}" IsEnabled="{Binding Pedals[4].Occupied}" />
+      </StackPanel>
+    </Viewbox>
+  </Grid>
+</UserControl>

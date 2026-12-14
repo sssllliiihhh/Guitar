@@ -44,24 +44,27 @@ public static class TabImporter
         return BuildScoreInfo(score, format);
     }
 
-    public static Song LoadFromFile(string path, int? trackIndex = null, bool generateBackingMidi = true)
+    public static Song LoadFromFile(string path, int? trackIndex = null, bool generateBackingMidi = true,
+        bool omitSelectedFromBacking = false)
     {
         var score = LoadAlphaTabScoreFromFile(path, out string format);
-        return ConvertScoreToSong(score, trackIndex, format, path, generateBackingMidi);
+        return ConvertScoreToSong(score, trackIndex, format, path, generateBackingMidi, omitSelectedFromBacking);
     }
 
-    public static Song LoadFromAlphaTex(string alphaTex, int? trackIndex = null, bool generateBackingMidi = true)
+    public static Song LoadFromAlphaTex(string alphaTex, int? trackIndex = null, bool generateBackingMidi = true,
+        bool omitSelectedFromBacking = false)
     {
         var settings = new Settings();
         var score = ScoreLoader.LoadAlphaTex(alphaTex, settings);
-        return ConvertScoreToSong(score, trackIndex, "alphaTex", null, generateBackingMidi);
+        return ConvertScoreToSong(score, trackIndex, "alphaTex", null, generateBackingMidi, omitSelectedFromBacking);
     }
 
-    public static Song LoadFromBytes(byte[] bytes, string sourceFormat = "gp", int? trackIndex = null, bool generateBackingMidi = true)
+    public static Song LoadFromBytes(byte[] bytes, string sourceFormat = "gp", int? trackIndex = null,
+        bool generateBackingMidi = true, bool omitSelectedFromBacking = false)
     {
         var settings = new Settings();
         var score = ScoreLoader.LoadScoreFromBytes(new Uint8Array(bytes), settings);
-        return ConvertScoreToSong(score, trackIndex, sourceFormat, null, generateBackingMidi);
+        return ConvertScoreToSong(score, trackIndex, sourceFormat, null, generateBackingMidi, omitSelectedFromBacking);
     }
 
     /// <summary>
@@ -127,7 +130,8 @@ public static class TabImporter
         int? requestedTrackIndex,
         string sourceFormat,
         string? sourcePath,
-        bool generateBackingMidi)
+        bool generateBackingMidi,
+        bool omitSelectedFromBacking)
     {
         if (score.Tracks.Count == 0)
         {
@@ -296,7 +300,7 @@ public static class TabImporter
         byte[]? midiBytes = null;
         if (generateBackingMidi)
         {
-            midiBytes = TryGenerateBackingMidi(score);
+            midiBytes = TryGenerateBackingMidi(score, omitSelectedFromBacking ? (int)track.Index : null);
         }
 
         int? midiProgram = track.PlaybackInfo is not null ? (int)track.PlaybackInfo.Program : null;
@@ -531,7 +535,7 @@ public static class TabImporter
         return null;
     }
 
-    private static byte[]? TryGenerateBackingMidi(Score score)
+    private static byte[]? TryGenerateBackingMidi(Score score, int? omittedTrack)
     {
         try
         {
@@ -540,6 +544,20 @@ public static class TabImporter
             var handler = new AlphaSynthMidiFileHandler(midiFile, smf1Mode: true);
             var generator = new MidiFileGenerator(score, settings, handler);
             generator.Generate();
+            // AlphaTab can merge several instruments into one MIDI track. Use
+            // the source event's track ID, retaining tempo and time signatures.
+            if (omittedTrack is int selected)
+            {
+                foreach (var part in midiFile.Tracks)
+                {
+                    var events = part.Events;
+                    for (int i = events.Count - 1; i >= 0; i--)
+                    {
+                        if (events[i].Track == selected && events[i].Type is MidiEventType.NoteOn or MidiEventType.NoteOff)
+                            events.RemoveAt(i);
+                    }
+                }
+            }
             return ToByteArray(midiFile.ToBinary());
         }
         catch
