@@ -9,7 +9,20 @@ public enum AudioBackendType
     WasapiShared,
     WasapiExclusive,
     Asio,
-    File
+    File,
+    PulseAudio,
+    Alsa
+}
+
+public static class AudioBackendDefaults
+{
+    public static AudioBackendType DefaultLiveBackend =>
+        OperatingSystem.IsLinux() ? AudioBackendType.PulseAudio : AudioBackendType.WasapiShared;
+
+    public static IReadOnlyList<AudioBackendType> SupportedLiveBackends =>
+        OperatingSystem.IsLinux()
+            ? [AudioBackendType.PulseAudio, AudioBackendType.Alsa]
+            : [AudioBackendType.WasapiShared, AudioBackendType.WasapiExclusive, AudioBackendType.Asio];
 }
 
 public sealed record AudioDeviceInfo(

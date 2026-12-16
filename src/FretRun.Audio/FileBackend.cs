@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#pragma warning disable CS0618 // NAudio 3.3 WasapiOut compatibility for optional speaker monitoring
-
 using FretRun.Core;
-using NAudio.CoreAudioApi;
-using NAudio.Wave;
 
 namespace FretRun.Audio;
 
 /// <summary>
 /// Virtual audio backend that streams a pre-recorded WAV or SyntheticGuitar float buffer
 /// through IAudioProcessor. Supports both accelerated deterministic execution (for E2E tests)
-/// and real-time wall-clock pacing with optional Windows speaker playback (for GUI Demo Mode).
+/// and real-time wall-clock pacing with optional cross-platform speaker playback (for GUI Demo Mode).
 /// </summary>
 public sealed class FileBackend : IAudioBackend
 {
@@ -29,7 +25,7 @@ public sealed class FileBackend : IAudioBackend
 
     private CancellationTokenSource? _cts;
     private Thread? _thread;
-    private WasapiOut? _speakerOut;
+    private IStereoAudioOutput? _speakerOut;
     private volatile bool _isRunning;
     private volatile bool _isPaused;
     private long _currentPos;
@@ -67,7 +63,7 @@ public sealed class FileBackend : IAudioBackend
         set
         {
             _isPaused = value;
-            if (_speakerOut is not null && OperatingSystem.IsWindows())
+            if (_speakerOut is not null)
             {
                 try
                 {
@@ -102,7 +98,7 @@ public sealed class FileBackend : IAudioBackend
         Volatile.Write(ref _outWrite, 0);
         Volatile.Write(ref _outRead, 0);
 
-        if (_enableSpeakerOutput && OperatingSystem.IsWindows())
+        if (_enableSpeakerOutput)
         {
             TryStartSpeakerOutput();
         }
@@ -149,29 +145,24 @@ public sealed class FileBackend : IAudioBackend
 
     private void TryStartSpeakerOutput()
     {
-        if (!OperatingSystem.IsWindows())
+        _speakerOut = StereoAudioOutputFactory.TryCreateAndStart(_sampleRate, ReadSpeakerOutput);
+    }
+
+    private int ReadSpeakerOutput(Span<float> buffer)
+    {
+        if (_isPaused)
         {
-            return;
+            buffer.Clear();
+            return buffer.Length;
         }
 
-        try
+        int read = ReadOutRing(buffer);
+        if (read < buffer.Length)
         {
-            using var enumerator = new MMDeviceEnumerator();
-            var renderDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-            var provider = new SpeakerSampleProvider(this, _sampleRate);
-            _speakerOut = new WasapiOut(renderDevice, AudioClientShareMode.Shared, useEventSync: true, latency: 25);
-            _speakerOut.Init(provider);
-            _speakerOut.Play();
+            buffer.Slice(read).Clear();
         }
-        catch
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                _speakerOut?.Dispose();
-            }
 
-            _speakerOut = null;
-        }
+        return buffer.Length;
     }
 
     private void PumpLoop(IAudioProcessor processor, CancellationToken token, bool realTime)
@@ -290,7 +281,7 @@ public sealed class FileBackend : IAudioBackend
         _cts = null;
         _thread = null;
 
-        if (_speakerOut is not null && OperatingSystem.IsWindows())
+        if (_speakerOut is not null)
         {
             try { _speakerOut.Stop(); } catch { }
             _speakerOut.Dispose();
@@ -301,36 +292,4 @@ public sealed class FileBackend : IAudioBackend
     }
 
     public void Dispose() => Stop();
-
-    private sealed class SpeakerSampleProvider : ISampleProvider
-    {
-        private readonly FileBackend _owner;
-
-        public SpeakerSampleProvider(FileBackend owner, int sampleRate)
-        {
-            _owner = owner;
-            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
-        }
-
-        public WaveFormat WaveFormat { get; }
-
-        public int Read(Span<float> buffer)
-        {
-            if (_owner._isPaused)
-            {
-                buffer.Clear();
-                return buffer.Length;
-            }
-
-            int read = _owner.ReadOutRing(buffer);
-            if (read < buffer.Length)
-            {
-                buffer.Slice(read).Clear();
-            }
-
-            return buffer.Length;
-        }
-
-        public int Read(float[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-    }
 }

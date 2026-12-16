@@ -15,6 +15,8 @@ public static class AudioBackendFactory
         AudioBackendType.WasapiShared => new WasapiBackend(exclusive: false),
         AudioBackendType.WasapiExclusive => new WasapiBackend(exclusive: true),
         AudioBackendType.Asio => new AsioBackend(),
+        AudioBackendType.PulseAudio => new PulseAudioBackend(),
+        AudioBackendType.Alsa => new AlsaBackend(),
         AudioBackendType.File => new FileBackend([], 48000),
         _ => throw new ArgumentOutOfRangeException(nameof(type))
     };
@@ -29,6 +31,14 @@ public static class AudioBackendFactory
 
             using var asio = new AsioBackend();
             all.AddRange(asio.ListDevices());
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            using var pulse = new PulseAudioBackend();
+            all.AddRange(pulse.ListDevices());
+
+            using var alsa = new AlsaBackend();
+            all.AddRange(alsa.ListDevices());
         }
 
         return all;

@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#pragma warning disable CS0618 // NAudio 3.3 WasapiOut compatibility for song preview playback
-
+using FretRun.Audio;
 using FretRun.Core;
 using FretRun.Dsp;
 using FretRun.Synth;
-using NAudio.CoreAudioApi;
-using NAudio.Wave;
 
 namespace FretRun.Engine;
 
@@ -31,7 +28,7 @@ public sealed class SongPreviewPlayer : IDisposable
     private volatile bool _loopEnabled;
     private volatile float _outputLevel;
 
-    private WasapiOut? _speakerOut;
+    private IStereoAudioOutput? _speakerOut;
 
     public SongPreviewPlayer(int sampleRate = 48000, bool enableSpeakerOutput = true)
     {
@@ -90,7 +87,7 @@ public sealed class SongPreviewPlayer : IDisposable
         if (_isPlaying && _isPaused)
         {
             _isPaused = false;
-            if (_speakerOut is not null && OperatingSystem.IsWindows())
+            if (_speakerOut is not null)
             {
                 try { _speakerOut.Play(); } catch { }
             }
@@ -112,7 +109,7 @@ public sealed class SongPreviewPlayer : IDisposable
         _isPaused = false;
         _isPlaying = true;
 
-        if (_enableSpeakerOutput && OperatingSystem.IsWindows())
+        if (_enableSpeakerOutput)
         {
             TryStartSpeakerOut();
         }
@@ -126,7 +123,7 @@ public sealed class SongPreviewPlayer : IDisposable
         }
 
         _isPaused = !_isPaused;
-        if (_speakerOut is not null && OperatingSystem.IsWindows())
+        if (_speakerOut is not null)
         {
             try
             {
@@ -217,30 +214,13 @@ public sealed class SongPreviewPlayer : IDisposable
 
     private void TryStartSpeakerOut()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        try
-        {
-            StopSpeakerOut();
-            using var enumerator = new MMDeviceEnumerator();
-            var renderDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-            var provider = new PreviewSampleProvider(this, _sampleRate);
-            _speakerOut = new WasapiOut(renderDevice, AudioClientShareMode.Shared, useEventSync: true, latency: 25);
-            _speakerOut.Init(provider);
-            _speakerOut.Play();
-        }
-        catch
-        {
-            StopSpeakerOut();
-        }
+        StopSpeakerOut();
+        _speakerOut = StereoAudioOutputFactory.TryCreateAndStart(_sampleRate, RenderStereoBlock);
     }
 
     private void StopSpeakerOut()
     {
-        if (_speakerOut is not null && OperatingSystem.IsWindows())
+        if (_speakerOut is not null)
         {
             try { _speakerOut.Stop(); } catch { }
             _speakerOut.Dispose();
@@ -260,13 +240,4 @@ public sealed class SongPreviewPlayer : IDisposable
     }
 
     public void Dispose() => Stop();
-
-    private sealed class PreviewSampleProvider(SongPreviewPlayer owner, int sampleRate) : ISampleProvider
-    {
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
-
-        public int Read(Span<float> buffer) => owner.RenderStereoBlock(buffer);
-
-        public int Read(float[] buffer, int offset, int count) => owner.RenderStereoBlock(buffer.AsSpan(offset, count));
-    }
 }

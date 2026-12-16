@@ -725,8 +725,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _calibrationStatus = "Подстройте задержку вручную или пройдите тест вспышек.";
 
     // --- Audio Settings Screen ---
-    public IReadOnlyList<AudioBackendType> AvailableBackends { get; } =
-        [AudioBackendType.WasapiShared, AudioBackendType.WasapiExclusive, AudioBackendType.Asio];
+    public IReadOnlyList<AudioBackendType> AvailableBackends { get; } = AudioBackendDefaults.SupportedLiveBackends;
     public IReadOnlyList<int> AvailableSampleRates { get; } = [44100, 48000, 96000];
     public IReadOnlyList<int> AvailableBufferSizes { get; } = [64, 128, 256, 512];
     public IReadOnlyList<DifficultyPreset> AvailableTimingPresets { get; } =
@@ -742,12 +741,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         AudioBackendType.WasapiShared => "WASAPI Shared",
         AudioBackendType.WasapiExclusive => "WASAPI Exclusive",
         AudioBackendType.Asio => "ASIO",
+        AudioBackendType.PulseAudio => "PulseAudio / PipeWire",
+        AudioBackendType.Alsa => "ALSA",
         _ => SelectedAudioBackend.ToString()
     };
     public bool IsAsioBackendSelected => SelectedAudioBackend == AudioBackendType.Asio;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(AudioBackendLabel)), NotifyPropertyChangedFor(nameof(IsAsioBackendSelected))]
-    private AudioBackendType _selectedAudioBackend = AudioBackendType.WasapiShared;
+    private AudioBackendType _selectedAudioBackend = AudioBackendDefaults.DefaultLiveBackend;
+
+    private static bool IsBackendCompatible(AudioBackendType? deviceBackend, AudioBackendType selectedBackend)
+    {
+        if (deviceBackend is null)
+        {
+            return false;
+        }
+
+        if (deviceBackend == selectedBackend)
+        {
+            return true;
+        }
+
+        return (deviceBackend is AudioBackendType.WasapiShared or AudioBackendType.WasapiExclusive)
+            && (selectedBackend is AudioBackendType.WasapiShared or AudioBackendType.WasapiExclusive);
+    }
     [ObservableProperty] private AudioDeviceInfo? _selectedAudioDevice;
     [ObservableProperty] private int _inputChannel;
 
@@ -1511,7 +1528,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void FilterDevicesForBackend()
     {
-        bool wantAsio = SelectedAudioBackend == AudioBackendType.Asio;
         string? preferredId = SelectedAudioDevice?.Id ?? _settings.AudioDeviceId;
 
         _filteringDevices = true;
@@ -1520,8 +1536,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             AudioDevices.Clear();
             foreach (var d in _allAudioDevices)
             {
-                bool isAsio = d.Backend == AudioBackendType.Asio;
-                if (isAsio == wantAsio)
+                if (IsBackendCompatible(d.Backend, SelectedAudioBackend))
                 {
                     AudioDevices.Add(d);
                 }
@@ -1596,7 +1611,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void LoadSettingsIntoProperties()
     {
-        SelectedAudioBackend = _settings.AudioBackend;
+        SelectedAudioBackend = AvailableBackends.Contains(_settings.AudioBackend)
+            ? _settings.AudioBackend
+            : AudioBackendDefaults.DefaultLiveBackend;
         InputChannel = _settings.InputChannel;
         SampleRate = _settings.SampleRate;
         BufferFrames = _settings.BufferFrames;
@@ -1624,7 +1641,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void SaveSettingsInternal()
     {
         _settings.AudioBackend = SelectedAudioBackend;
-        _settings.AudioDeviceId = SelectedAudioDevice?.Id;
+        _settings.AudioDeviceId = IsBackendCompatible(SelectedAudioDevice?.Backend, SelectedAudioBackend)
+            ? SelectedAudioDevice?.Id
+            : null;
         _settings.InputChannel = InputChannel;
         _settings.SampleRate = SampleRate;
         _settings.BufferFrames = BufferFrames;

@@ -38,8 +38,17 @@ internal static class Program
         var devices = AudioBackendFactory.ListAllDevices();
         if (devices.Count == 0)
         {
-            Console.WriteLine("No active Windows audio capture or ASIO devices were found.");
-            Console.WriteLine("Tip: connect your USB audio interface or check Windows privacy settings for microphone access.");
+            if (OperatingSystem.IsLinux())
+            {
+                Console.WriteLine("No active Linux PulseAudio/PipeWire or ALSA capture devices were found.");
+                Console.WriteLine("Tip: connect your USB audio interface and ensure PipeWire/PulseAudio (libpulse0) or ALSA (libasound2) is available.");
+            }
+            else
+            {
+                Console.WriteLine("No active Windows audio capture or ASIO devices were found.");
+                Console.WriteLine("Tip: connect your USB audio interface or check Windows privacy settings for microphone access.");
+            }
+
             return 0;
         }
 
@@ -257,12 +266,16 @@ internal static class Program
 
     private static AudioConfig BuildConfig(Dictionary<string, string> opt)
     {
+        var defaultBackend = AudioBackendDefaults.DefaultLiveBackend;
         var backend = opt.TryGetValue("backend", out var b) ? b.ToLowerInvariant() switch
         {
             "asio" => AudioBackendType.Asio,
             "wasapi-exclusive" or "exclusive" => AudioBackendType.WasapiExclusive,
-            _ => AudioBackendType.WasapiShared
-        } : AudioBackendType.WasapiShared;
+            "wasapi" or "wasapi-shared" => AudioBackendType.WasapiShared,
+            "pulse" or "pulseaudio" or "pipewire" => AudioBackendType.PulseAudio,
+            "alsa" => AudioBackendType.Alsa,
+            _ => defaultBackend
+        } : defaultBackend;
 
         opt.TryGetValue("device", out string? deviceId);
         int channel = GetInt(opt, "channel", 0);
@@ -309,11 +322,11 @@ internal static class Program
             FretRun.Probe — Audio & DSP hardware diagnostic CLI
 
             Commands:
-              devices                             List WASAPI and ASIO input devices
-              tune     [--backend wasapi|asio] [--device ID] [--channel 0] [--seconds 30]
-              onsets   [--backend wasapi|asio] [--device ID] [--channel 0] [--seconds 20]
-              record   [--backend wasapi|asio] [--channel 0] [--seconds 10] [--out file.wav]
-              latency  [--backend wasapi|asio] [--channel 0]
+              devices                             List audio input devices (Windows: WASAPI/ASIO, Linux: PulseAudio/PipeWire/ALSA)
+              tune     [--backend pulse|alsa|wasapi|asio] [--device ID] [--channel 0] [--seconds 30]
+              onsets   [--backend pulse|alsa|wasapi|asio] [--device ID] [--channel 0] [--seconds 20]
+              record   [--backend pulse|alsa|wasapi|asio] [--channel 0] [--seconds 10] [--out file.wav]
+              latency  [--backend pulse|alsa|wasapi|asio] [--channel 0]
             """);
     }
 

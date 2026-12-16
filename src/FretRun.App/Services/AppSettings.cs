@@ -7,7 +7,7 @@ namespace FretRun.App.Services;
 
 public sealed class AppSettings
 {
-    public AudioBackendType AudioBackend { get; set; } = AudioBackendType.WasapiShared;
+    public AudioBackendType AudioBackend { get; set; } = AudioBackendDefaults.DefaultLiveBackend;
     public string? AudioDeviceId { get; set; }
     public int InputChannel { get; set; }
     public int SampleRate { get; set; } = 48000;

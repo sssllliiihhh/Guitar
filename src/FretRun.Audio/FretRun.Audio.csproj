@@ -1,7 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>Audio I/O backends (WASAPI, ASIO, File), SongClock, and latency calibration.</Description>
+    <Description>Audio I/O backends (WASAPI, ASIO, PulseAudio/PipeWire, ALSA, File), SongClock, and latency calibration.</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FretRun.Engine.Tests" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\FretRun.Core\FretRun.Core.csproj" />
   </ItemGroup>
