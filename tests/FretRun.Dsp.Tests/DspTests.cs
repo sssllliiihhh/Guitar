@@ -32,6 +32,19 @@ public sealed class DspTests
         Assert.True(attempts.Count == 5 && attempts.All(a => a.Correct), string.Join(", ", attempts));
     }
 
+    [Fact]
+    public void ExerciseDetector_RejectsSingleOpenStringAsEm()
+    {
+        int[] notes = [40, 47, 52, 55, 59, 64];
+        float[] input = SyntheticGuitar.RenderChord([40], .55);
+        var detector = new ExerciseDetector(SampleRate);
+        var attempts = new List<ExerciseAttempt>();
+        for (int i = 0; i + detector.HopSize <= input.Length; i += detector.HopSize)
+            if (detector.ProcessHop(input.AsSpan(i, detector.HopSize), notes) is { } attempt) attempts.Add(attempt);
+
+        Assert.False(Assert.Single(attempts).Correct, string.Join(", ", attempts));
+    }
+
     [Theory]
     [InlineData(0f)]
     [InlineData(3.5f)]
