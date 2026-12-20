@@ -18,6 +18,9 @@
   </Design.DataContext>
 
   <Window.Styles>
+    <Style Selector="Window.short Button.nav">
+      <Setter Property="Padding" Value="14,8" />
+    </Style>
     <Style Selector="ListBox.songs ListBoxItem">
       <Setter Property="Margin" Value="0,2" />
       <Setter Property="Padding" Value="12,10" />
@@ -80,6 +83,12 @@
             <StackPanel Orientation="Horizontal" Spacing="12">
               <Path Classes="icon" Data="M2 3V17 M6 3V17 M10 3V17 M13 4L18 16" />
               <TextBlock Text="Библиотека" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding IsExercisesVisible}" Command="{Binding NavigateCommand}" CommandParameter="Exercises">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <Path Classes="icon" Data="M3 3H17V17H3Z M3 8H17 M3 13H17 M8 3V17 M13 3V17" />
+              <TextBlock Text="Упражнения" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
           <Button Classes="nav" Classes.active="{Binding IsPlayVisible}" Command="{Binding NavigateCommand}" CommandParameter="Play" IsVisible="{Binding ShowPlayNavigation}">
@@ -443,6 +452,7 @@
       </Grid>
 
       <views:ToneStudioView IsVisible="{Binding IsStudioVisible}" />
+      <views:ExercisesView IsVisible="{Binding IsExercisesVisible}" />
 
       <!-- 4. GUIDED SONG TUNER SCREEN -->
       <ScrollViewer IsVisible="{Binding IsTunerVisible}">

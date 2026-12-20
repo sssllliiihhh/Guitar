@@ -316,6 +316,135 @@ public sealed class AppHeadlessTests
     }
 
     [AvaloniaFact]
+    public async Task AudioMatch_AppliesAlternativesAndRestoresCustomTone()
+    {
+        string dataDir = Directory.CreateTempSubdirectory("FretRunAudioMatch_").FullName;
+        try
+        {
+            var (samples, rate) = Audio.WavFileHelper.ReadMonoFloatWav(
+                Path.Combine(AppContext.BaseDirectory, "../../../../../docs/electric-guitar.wav"));
+            using var vm = new MainWindowViewModel(dataDir, captureOutput: _ => Task.FromResult((samples[..(rate * 5)], rate)));
+            var win = new MainWindow { DataContext = vm, Width = 1060, Height = 660 };
+            vm.Navigate("ToneStudio");
+            win.Show();
+            try
+            {
+                vm.SelectedFactoryPreset = TonePresetLibrary.ModernMetal;
+                vm.AmpGain = .35f;
+                vm.InstallPedal(PedalOption.Find(PedalModel.Fuzz), 1);
+                var original = vm.BuildCurrentTonePreset();
+                await vm.MatchSystemAudioCommand.ExecuteAsync(null);
+                win.UpdateLayout();
+                Assert.Equal(4, vm.AudioMatches.Length);
+                var tuned = vm.AudioMatches[0].Tone;
+                Assert.True(vm.AudioMatches[0].IsSelected);
+                Assert.Equal(tuned.AmpGain, vm.AmpGain);
+                Assert.Equal(tuned.GetPedalboard().ToArray(), vm.BuildCurrentTonePreset().GetPedalboard().ToArray());
+                vm.SaveToneForSelectedSong();
+                var library = new LibraryRepository(Path.Combine(dataDir, "fretrun.db"));
+                var saved = library.GetPresetForSong(vm.SelectedSong!.Id, "");
+                Assert.Equal(tuned.AmpGain, saved.AmpGain);
+                Assert.Equal(tuned.Cabinet, saved.Cabinet);
+                Assert.Equal(tuned.GetPedalboard().ToArray(), saved.GetPedalboard().ToArray());
+                var alternatives = win.GetVisualDescendants().OfType<Button>()
+                    .Where(b => b.IsEffectivelyVisible && b.Command == vm.ChooseAudioMatchCommand).ToArray();
+                Assert.Equal(4, alternatives.Length);
+                alternatives[1].Command!.Execute(alternatives[1].CommandParameter);
+                Assert.Same(vm.AudioMatches[1].Tone, vm.SelectedFactoryPreset);
+                Assert.Equal(vm.AudioMatches[1].Tone.GetPedalboard().ToArray(), vm.BuildCurrentTonePreset().GetPedalboard().ToArray());
+                vm.AmpGain = .45f;
+                Assert.DoesNotContain(vm.AudioMatches, m => m.IsSelected);
+                vm.UndoAudioMatchCommand.Execute(null);
+                Assert.Empty(vm.AudioMatches);
+                Assert.Equal(original.AmpGain, vm.AmpGain);
+                Assert.Equal(original.GetPedalboard().ToArray(), vm.BuildCurrentTonePreset().GetPedalboard().ToArray());
+            }
+            finally { win.Close(); }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task AudioMatch_DoesNotReplaceToneAfterManualEditOrNavigation()
+    {
+        string dataDir = Directory.CreateTempSubdirectory("FretRunAudioCancel_").FullName;
+        try
+        {
+            using var vm = new MainWindowViewModel(dataDir, captureOutput: async token =>
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return (Array.Empty<float>(), 48000);
+            });
+            vm.Navigate("ToneStudio");
+            var first = vm.MatchSystemAudioCommand.ExecuteAsync(null);
+            vm.AmpGain = .33f;
+            await first.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(.33f, vm.AmpGain);
+            var second = vm.MatchSystemAudioCommand.ExecuteAsync(null);
+            vm.Navigate("Library");
+            await second.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Empty(vm.AudioMatches);
+            Assert.Empty(vm.AudioMatchMessage);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task AudioMatch_MutesOnlyLiveOutputAndRestoresItOnCompletionErrorAndCancellation()
+    {
+        string dataDir = Directory.CreateTempSubdirectory("FretRunAudioMute_").FullName;
+        try
+        {
+            using var audio = new LiveInputBackend();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var vm = new MainWindowViewModel(dataDir, createLiveMonitorBackend: _ => audio, captureOutput: async token =>
+            {
+                started.SetResult();
+                await release.Task.WaitAsync(token);
+                return (new float[48000], 48000);
+            });
+            vm.Navigate("FreePlay");
+            vm.SelectedFactoryPreset = TonePresetLibrary.AmbientClean;
+            Assert.Contains(audio.Render(), x => Math.Abs(x) > .001f);
+            foreach (string outcome in new[] { "complete", "error", "cancel", "disable" })
+            {
+                started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var pending = vm.MatchSystemAudioCommand.ExecuteAsync(null);
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.True(vm.GuitarMonitoringEnabled);
+                Assert.True(audio.IsRunning);
+                Assert.All(audio.Render(), x => Assert.Equal(0f, x));
+                vm.GuitarMonitoringEnabled = false;
+                if (outcome != "disable") vm.GuitarMonitoringEnabled = true;
+                Assert.All(audio.Render(), x => Assert.Equal(0f, x));
+
+                if (outcome == "cancel") vm.MatchSystemAudioCommand.Cancel();
+                else if (outcome == "error") release.SetException(new IOException("Test device disconnected"));
+                else release.SetResult();
+                await pending.WaitAsync(TimeSpan.FromSeconds(3));
+                if (outcome == "disable") Assert.All(audio.Render(), x => Assert.Equal(0f, x));
+                else Assert.Contains(audio.Render(), x => Math.Abs(x) > .001f);
+                Assert.Equal(1, audio.StartCount);
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
     public void FreePlay_RoutesLiveInputAndKeepsItsRigSeparateFromTheSong()
     {
         string dataDir = Directory.CreateTempSubdirectory("FretRunFreePlay_").FullName;
@@ -374,6 +503,214 @@ public sealed class AppHeadlessTests
         }
     }
 
+    [Fact]
+    public void ExerciseCards_AcceptTheirOwnNotesAndRejectWrongThirds()
+    {
+        static List<Dsp.ExerciseAttempt> Play(ExerciseCard target, float[] audio, int rate = 48000)
+        {
+            var detector = new Dsp.ExerciseDetector(rate);
+            var results = new List<Dsp.ExerciseAttempt>();
+            for (int i = 0; i + detector.HopSize <= audio.Length; i += detector.HopSize)
+                if (detector.ProcessHop(audio.AsSpan(i, detector.HopSize), target.Midi) is { } result)
+                    results.Add(result);
+            return results;
+        }
+        var cards = ExerciseSet.All.SelectMany(s => s.Cards).Distinct().ToArray();
+        foreach (var card in cards)
+        {
+            var example = card.Example();
+            Assert.Equal(card.Midi, example.Events[^1].Notes.Select(n => n.Midi));
+            Assert.Equal(card.Midi.Length == 1 ? 1 : card.Midi.Length + 1, example.Events.Count);
+            var attempts = Play(card, SyntheticGuitar.RenderChord(card.Midi, .55));
+            Assert.True(attempts.Count == 1 && attempts[0].Correct, $"{card.Name}: {string.Join(", ", attempts)}");
+            var sampled = Synth.DemoGuitarSynth.RenderDemoPerformance(example, eventsOverride:
+                [example.Events[^1] with { TimeSec = .2 }]);
+            Assert.Contains(Play(card, sampled), attempt => attempt.Correct);
+        }
+        foreach (var minor in new[] { "Em", "Am", "Dm" })
+        {
+            var target = cards.Single(c => c.Name == minor);
+            var major = cards.Single(c => c.Name == minor[..1]);
+            Assert.False(Assert.Single(Play(target, SyntheticGuitar.RenderChord(major.Midi, .55))).Correct);
+        }
+        var openE = SyntheticGuitar.RenderChord([40], .55);
+        foreach (var chord in cards.Where(c => c.Midi.Length > 1))
+            Assert.False(Assert.Single(Play(chord, openE)).Correct, chord.Name);
+        foreach (var chord in ExerciseSet.All.Single(s => s.IsSprint).Cards)
+        {
+            var audio = SyntheticGuitar.RenderChord(chord.Midi, .45, new GuitarRenderOptions(SampleRate: 44100));
+            Assert.True(Assert.Single(Play(chord, audio, 44100)).Correct, chord.Name);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Exercises_RetryAdvancePauseFinishAndReleaseAudio()
+    {
+        string dataDir = Directory.CreateTempSubdirectory("FretRunExercises_").FullName;
+        try
+        {
+            using var audio = new LiveInputBackend();
+            using var vm = new MainWindowViewModel(dataDir, createLiveMonitorBackend: _ => audio);
+            var win = new MainWindow { DataContext = vm, Width = 1060, Height = 660 };
+            win.Show();
+            try
+            {
+                vm.Navigate("Exercises");
+                win.UpdateLayout();
+                var board = win.GetVisualDescendants().OfType<ChordDiagram>().Single(b => b.IsEffectivelyVisible);
+                Assert.True(board.IsEffectivelyVisible);
+                Assert.Equal("Em", board.Card?.Name);
+                using var frame = win.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.True(audio.IsRunning);
+                audio.Strum([40, 47, 52, 56, 59, 64]);
+                for (int i = 0; i < 100 && !vm.ExerciseMistake; i++) await Task.Delay(20);
+                Assert.True(vm.ExerciseMistake);
+                Assert.Equal("Em", vm.ExerciseCard.Name);
+                audio.Strum(vm.ExerciseCard.Midi);
+                for (int i = 0; i < 100 && vm.ExerciseProgress == 0; i++) await Task.Delay(20);
+                Assert.Equal("Am", vm.ExerciseCard.Name);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.False(audio.IsRunning);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.Equal("Am", vm.ExerciseCard.Name);
+                vm.ShuffleExerciseCommand.Execute(null);
+                Assert.False(audio.IsRunning);
+                Assert.Equal(0, vm.ExerciseProgress);
+                var shown = new HashSet<string>();
+                for (int i = 0; i < 8; i++)
+                {
+                    Assert.True(shown.Add(vm.ExerciseCard.Name));
+                    vm.SkipExerciseCardCommand.Execute(null);
+                }
+                Assert.True(vm.ExerciseComplete);
+                Assert.Equal("Em", ExerciseSet.All[0].Cards[0].Name);
+                vm.SelectedExercise = vm.Exercises.Single(s => s.Title == "Открытые струны");
+                Assert.False(audio.IsRunning);
+                vm.ToggleExerciseCommand.Execute(null);
+                for (int i = 1; i < vm.SelectedExercise.Cards.Length; i++) vm.SkipExerciseCardCommand.Execute(null);
+                audio.Strum(vm.ExerciseCard.Midi);
+                for (int i = 0; i < 100 && !vm.ExerciseComplete; i++) await Task.Delay(20);
+                Assert.True(vm.ExerciseComplete);
+                Assert.False(audio.IsRunning);
+                Assert.Equal(100, vm.ExerciseProgress);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.True(audio.IsRunning);
+                Assert.Equal(0, vm.ExerciseProgress);
+                vm.Navigate("ToneStudio");
+                Assert.False(audio.IsRunning);
+            }
+            finally { win.Close(); }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    private sealed class PracticeClock : TimeProvider
+    {
+        public int Seconds { get; set; }
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Seconds * 1000L;
+    }
+
+    [AvaloniaFact]
+    public async Task ChordSprint_HidesHintsCyclesTargetsAndRecordsOnlyFinishedMinutes()
+    {
+        string dataDir = Directory.CreateTempSubdirectory("FretRunSprint_").FullName;
+        try
+        {
+            var clock = new PracticeClock();
+            using var audio = new LiveInputBackend();
+            using var vm = new MainWindowViewModel(dataDir, createLiveMonitorBackend: _ => audio, timeProvider: clock);
+            var win = new MainWindow { DataContext = vm, Width = 1060, Height = 660 };
+            win.Show();
+            try
+            {
+                vm.Navigate("Exercises");
+                vm.SelectedExercise = vm.Exercises.Single(s => s.IsSprint);
+                Assert.True(vm.PlayChordCues);
+                vm.GuitarMonitoringEnabled = false;
+                win.UpdateLayout();
+                Assert.Equal("?", vm.SprintPrompt);
+                Assert.False(vm.CanSkipExercise);
+                Assert.DoesNotContain(win.GetVisualDescendants().OfType<ChordDiagram>(), b => b.IsEffectivelyVisible);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.Equal("1:00", vm.ExerciseStep);
+                Assert.Equal(vm.ExerciseCard.Name, vm.SprintPrompt);
+                var names = new HashSet<string>();
+                for (int i = 0; i < 8; i++)
+                {
+                    var previous = vm.SprintPrompt;
+                    Assert.True(names.Add(previous));
+                    // No guitar input. Verify that the cue itself sounds like the requested
+                    // chord and a skip can interrupt it without layering the two chords.
+                    var cue = audio.RenderSilence(12000);
+                    var mono = Enumerable.Range(0, cue.Length / 2).Select(frame => cue[frame * 2]).ToArray();
+                    var chord = new Dsp.ChordVerifier().Verify(mono.AsSpan(5400, 4096), audio.SampleRate,
+                        vm.ExerciseCard.Midi, new Dsp.ChordVerifyOptions(MinSignalRms: .003f, RequirePitchClasses: true));
+                    Assert.True(chord.IsMatch, $"{previous}: {chord}");
+                    vm.SkipExerciseCardCommand.Execute(null);
+                    Assert.NotEqual(previous, vm.SprintPrompt);
+                }
+                vm.PlayChordCues = false;
+                Assert.All(audio.RenderSilence(2048), x => Assert.Equal(0f, x));
+                Assert.False(new SettingsService(dataDir).Load().PlayChordCues);
+                vm.PlayChordCues = true;
+                Assert.Contains(audio.RenderSilence(4096), x => Math.Abs(x) > .001f);
+                await Task.Delay(150);
+                Assert.Equal(0, vm.SprintHits);
+                for (int misses = 1; misses <= 5; misses++)
+                {
+                    var lastScore = vm.ExerciseScore;
+                    audio.Strum([40]);
+                    for (int i = 0; i < 100 && lastScore == vm.ExerciseScore; i++) await Task.Delay(20);
+                    Assert.NotEqual(lastScore, vm.ExerciseScore);
+                    Assert.Equal(misses == 5, vm.ShowSprintHint);
+                }
+                win.UpdateLayout();
+                Assert.Same(vm.ExerciseCard, win.GetVisualDescendants().OfType<ChordDiagram>().Single(b => b.IsEffectivelyVisible).Card);
+                Assert.True(vm.ExerciseMistake);
+                Assert.Equal(0, vm.SprintHits);
+                audio.Strum(vm.ExerciseCard.Midi);
+                for (int i = 0; i < 100 && vm.SprintHits == 0; i++) await Task.Delay(20);
+                Assert.Equal(1, vm.SprintHits);
+                Assert.False(vm.ShowSprintHint);
+                Assert.Contains(audio.RenderSilence(4096), x => Math.Abs(x) > .001f);
+                clock.Seconds = 59;
+                for (int i = 0; i < 100 && vm.ExerciseStep != "0:01"; i++) await Task.Delay(20);
+                Assert.Equal("0:01", vm.ExerciseStep);
+                Assert.True(vm.ExerciseRunning);
+                clock.Seconds = 60;
+                for (int i = 0; i < 100 && !vm.ExerciseComplete; i++) await Task.Delay(20);
+                Assert.Equal("0:00", vm.ExerciseStep);
+                Assert.False(audio.IsRunning);
+                Assert.Equal(1, new SettingsService(dataDir).Load().BestChordsPerMinute);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.Equal(0, vm.SprintHits);
+                Assert.Equal("1:00", vm.ExerciseStep);
+                vm.ToggleExerciseCommand.Execute(null);
+                Assert.True(vm.ExerciseComplete);
+                Assert.Contains("досрочно", vm.ExerciseFeedback);
+                Assert.Equal(1, vm.SprintBest);
+                vm.ToggleExerciseCommand.Execute(null);
+                vm.Navigate("Library");
+                Assert.False(audio.IsRunning);
+                Assert.False(vm.ExerciseRunning);
+                Assert.Equal("?", vm.SprintPrompt);
+            }
+            finally { win.Close(); }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
     private sealed class LiveInputBackend : IAudioBackend
     {
         private IAudioProcessor? _processor;
@@ -391,6 +728,21 @@ public sealed class AppHeadlessTests
         }
         public void Stop() => _processor = null;
         public void Dispose() => Stop();
+
+        public float[] RenderSilence(int frames)
+        {
+            var output = new float[frames * 2];
+            _processor!.Process(new float[frames], output, _position);
+            _position += frames;
+            return output;
+        }
+
+        public void Strum(int[] midi)
+        {
+            var input = SyntheticGuitar.RenderChord(midi, .45, new GuitarRenderOptions(SampleRate: SampleRate));
+            _processor!.Process(input, new float[input.Length * 2], _position);
+            _position += input.Length;
+        }
 
         public float[] Render()
         {
@@ -657,6 +1009,10 @@ public sealed class AppHeadlessTests
             Assert.True(vm.IsLibraryVisible);
             Assert.NotEmpty(vm.Songs);
             SaveWindowScreenshot(win, Path.Combine(screenshotsDir, "library.png"));
+
+            vm.Navigate("Exercises");
+            Assert.True(vm.IsExercisesVisible);
+            SaveWindowScreenshot(win, Path.Combine(screenshotsDir, "exercises.png"));
 
             // 2. Tone Studio screen (select Drop D Power Riff -> Modern Metal preset)
             vm.SelectedSong = vm.Songs.FirstOrDefault(s => s.Title.Contains("Drop D", StringComparison.OrdinalIgnoreCase)) ?? vm.Songs[0];

@@ -100,7 +100,7 @@
       </StackPanel>
     </Grid>
     <Border Grid.Row="1" Classes="card" Padding="12,8">
-      <Grid ColumnDefinitions="Auto,2*,Auto,Auto,Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+      <Grid ColumnDefinitions="Auto,2*,Auto,Auto,Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="10">
         <TextBlock Text="Пресет" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
         <ComboBox Grid.Column="1" ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" HorizontalAlignment="Stretch">
           <ComboBox.ItemTemplate>
@@ -109,7 +109,15 @@
             </DataTemplate>
           </ComboBox.ItemTemplate>
         </ComboBox>
-        <Button Grid.Column="2" Content="Автоподбор" Command="{Binding AutoMatchToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" IsVisible="{Binding IsToneStudioVisible}" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+          <Button Content="По табам" Command="{Binding AutoMatchToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" IsVisible="{Binding IsToneStudioVisible}"
+                  ToolTip.Tip="Подобрать пресет по инструменту и строю песни" />
+          <Grid IsVisible="{Binding CanMatchSystemAudio}">
+            <Button Content="По звуку ПК" Command="{Binding MatchSystemAudioCommand}" IsVisible="{Binding !MatchSystemAudioCommand.IsRunning}"
+                    ToolTip.Tip="Включите фрагмент с гитарой. FretRun послушает общий выход Windows 6 секунд и настроит усилитель, кабинет и педали." />
+            <Button Content="Отменить" Command="{Binding MatchSystemAudioCancelCommand}" IsVisible="{Binding MatchSystemAudioCommand.IsRunning}" />
+          </Grid>
+        </StackPanel>
         <CheckBox Grid.Column="3" Content="В колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="6,0" />
         <TextBlock Grid.Column="4" Text="Мастер" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
         <Slider Height="36" Grid.Column="5" Minimum="0" Maximum="1.4" Value="{Binding GuitarMonitorVolume}" VerticalAlignment="Center" />
@@ -118,6 +126,27 @@
                              Value="{Binding PreviewPositionSec, Mode=TwoWay}" IsScrubbing="{Binding IsPreviewScrubbing, Mode=OneWayToSource}"
                              IsVisible="{Binding IsPreviewPlaying}" AutomationProperties.Name="Позиция песни"
                              ToolTip.Tip="Нажмите или потяните для перемотки" />
+        <TextBlock Grid.Row="2" Grid.ColumnSpan="7" Text="{Binding AudioMatchMessage}" IsVisible="{Binding !!AudioMatchMessage.Length}"
+                   Foreground="{StaticResource Mint}" Margin="0,8,0,2" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+        <Grid Grid.Row="3" Grid.ColumnSpan="7" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,8,0,0"
+              IsVisible="{Binding !!AudioMatches.Length}" IsEnabled="{Binding !MatchSystemAudioCommand.IsRunning}">
+          <TextBlock Text="Сравнить" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+          <ItemsControl Grid.Column="1" ItemsSource="{Binding AudioMatches}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:AudioToneChoice">
+                <Button Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).ChooseAudioMatchCommand}"
+                        Classes.primary="{Binding IsSelected}" CommandParameter="{Binding}" ToolTip.Tip="{Binding Tone.Name}"
+                        HorizontalAlignment="Stretch" Margin="2,0" Padding="6,5">
+                  <TextBlock Text="{Binding Label}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Grid.Column="2" Content="Вернуть свой тон" Command="{Binding UndoAudioMatchCommand}" Padding="10,5" />
+        </Grid>
       </Grid>
     </Border>
     <Grid Grid.Row="2" Classes="models" ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="12">

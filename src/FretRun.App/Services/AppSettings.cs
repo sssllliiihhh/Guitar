@@ -31,6 +31,8 @@ public sealed class AppSettings
     public bool GuitarMonitoringEnabled { get; set; } = true;
     public float GuitarMonitorVolume { get; set; } = 0.85f;
     public GuitarTonePreset? FreePlayTone { get; set; }
+    public int BestChordsPerMinute { get; set; }
+    public bool PlayChordCues { get; set; } = true;
     public bool AutoTuneBeforeSong { get; set; } = true;
     public string? PlayerTuningName { get; set; }
 

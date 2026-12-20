@@ -44,6 +44,7 @@ public sealed class SongPreviewPlayer : IDisposable
     }
 
     public bool IsPlaying => _isPlaying;
+    public bool HasSpeakerOutput => _speakerOut is not null;
     public bool IsPaused => _isPaused;
     public bool LoopEnabled { get => _loopEnabled; set => _loopEnabled = value; }
     public double DurationSec => _durationSec;

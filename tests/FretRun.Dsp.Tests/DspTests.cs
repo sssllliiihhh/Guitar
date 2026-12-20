@@ -12,6 +12,27 @@ public sealed class DspTests
     private const int SampleRate = 48000;
 
     [Theory]
+    [InlineData(48000, 9, .3, 1)]
+    [InlineData(44100, 32, .65, .06)]
+    public void ExercisesRecognizeFiveRepeatedStrums(int rate, int staggerMs, double interval, double gain)
+    {
+        int[] notes = [40, 47, 52, 55, 59, 64];
+        var input = new float[(int)((5 * interval + 1) * rate)];
+        for (int hit = 0; hit < 5; hit++)
+        {
+            var strum = SyntheticGuitar.RenderChord(notes, .55, new GuitarRenderOptions(
+                SampleRate: rate, LeadingSilenceSec: 0, StrumStaggerMs: staggerMs, Seed: 80 + hit));
+            int offset = (int)((.15 + hit * interval) * rate);
+            for (int i = 0; i < strum.Length; i++) input[offset + i] += strum[i] * (float)gain;
+        }
+        var detector = new ExerciseDetector(rate);
+        var attempts = new List<ExerciseAttempt>();
+        for (int i = 0; i + detector.HopSize <= input.Length; i += detector.HopSize)
+            if (detector.ProcessHop(input.AsSpan(i, detector.HopSize), notes) is { } attempt) attempts.Add(attempt);
+        Assert.True(attempts.Count == 5 && attempts.All(a => a.Correct), string.Join(", ", attempts));
+    }
+
+    [Theory]
     [InlineData(0f)]
     [InlineData(3.5f)]
     public void PitchDetector_AllNotes_B1ToE6_Within10CentsAtLeast98Percent(float distortionDrive)

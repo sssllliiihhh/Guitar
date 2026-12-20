@@ -61,8 +61,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     public MainWindowViewModel(string? customDataDir, string? customChartsDir = null,
-        Func<AudioBackendType, IAudioBackend>? createLiveMonitorBackend = null)
+        Func<AudioBackendType, IAudioBackend>? createLiveMonitorBackend = null,
+        Func<CancellationToken, Task<(float[] Samples, int SampleRate)>>? captureOutput = null,
+        TimeProvider? timeProvider = null)
     {
+        _exerciseClock = timeProvider ?? TimeProvider.System;
+        _captureOutput = captureOutput ?? SystemAudioCapture.ListenAsync;
+        CanMatchSystemAudio = captureOutput is not null || OperatingSystem.IsWindows();
         _createLiveMonitorBackend = createLiveMonitorBackend ?? AudioBackendFactory.Create;
         if (Avalonia.Controls.Design.IsDesignMode)
         {
@@ -79,6 +84,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _settingsService = new SettingsService(customDataDir);
         _settings = _settingsService.Load();
+        _playChordCues = _settings.PlayChordCues;
 
         string? dbPath = customDataDir is not null ? Path.Combine(customDataDir, "fretrun.db") : null;
         _library = new LibraryRepository(dbPath);
@@ -107,7 +113,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnActiveScreenChanged(string value)
     {
+        ResetAudioMatch();
         OnPropertyChanged(nameof(IsLibraryVisible));
+        OnPropertyChanged(nameof(IsExercisesVisible));
         OnPropertyChanged(nameof(IsPlayVisible));
         OnPropertyChanged(nameof(ShowPlayNavigation));
         OnPropertyChanged(nameof(IsResultsVisible));
@@ -183,6 +191,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void LoadSelectedSong(LibrarySongEntry? value)
     {
+        ResetAudioMatch();
         CanLaunchSong = false;
         if (IsPreviewPlaying) StopSongPreview();
         PreviewDurationSec = Math.Max(1, value?.DurationSec ?? 0);
@@ -403,6 +412,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
+        OnManualToneEdit();
+        UpdateLiveTone();
+    }
+
+    private void UpdateLiveTone()
+    {
         var preset = BuildCurrentTonePreset();
         if (!IsFreePlayVisible) SelectedSongPresetSummary = preset.Name;
         _session?.SetTonePreset(preset);
@@ -426,6 +441,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public void ToggleSongPreview()
     {
         if (IsPreviewScrubbing) return;
+        if (!IsPreviewPlaying || IsPreviewPaused) MatchSystemAudioCommand.Cancel();
 
         if (IsPreviewPlaying)
         {
@@ -931,11 +947,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void Navigate(string screen)
     {
-        if (screen == ActiveScreen && ((IsFreePlayVisible && IsLiveJamRunning) || (IsTunerVisible && IsTunerRunning)))
+        if (screen == ActiveScreen && (IsExercisesVisible || (IsFreePlayVisible && IsLiveJamRunning) || (IsTunerVisible && IsTunerRunning)))
             return;
 
         bool enteringFreePlay = screen == "FreePlay" && !IsFreePlayVisible;
         bool leavingFreePlay = IsFreePlayVisible && screen != "FreePlay";
+        if (IsExercisesVisible)
+        {
+            StopExample();
+            if (SelectedExercise.IsSprint && ExerciseRunning) ResetExercise();
+        }
         // Keep active gameplay music running when visiting Tone Studio or Audio Settings!
         // Stop gameplay cleanly when leaving to Library, Tuner, Calibration, or Results.
         if (screen is not ("Play" or "ToneStudio" or "Settings"))
@@ -943,7 +964,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StopGameplay(showResults: false);
         }
 
-        if (leavingFreePlay || (IsTunerVisible && screen != "Tuner")
+        if (ExerciseRunning || leavingFreePlay || (IsTunerVisible && screen != "Tuner")
             || screen is not ("Tuner" or "ToneStudio" or "Settings"))
         {
             StopLiveMonitor();
@@ -971,6 +992,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         ActiveScreen = screen;
+        if (IsExercisesVisible) StatusMessage = "Настройте гитару в E Standard. Упражнения проверяют звук с гитарного входа.";
         if (enteringFreePlay)
         {
             ApplyTonePresetToControls(_settings.FreePlayTone ?? TonePresetLibrary.CleanSparkle);
@@ -1530,7 +1552,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _liveAmpEngine?.SetReferenceTone(IsReferenceTonePlaying ? (float)_guidedTuner.ActiveTargetHz : 0f, 0.22f);
     }
 
-    private void StartLiveMonitor(bool enableGuitarOutput, bool isJam = false)
+    private void StartLiveMonitor(bool enableGuitarOutput, bool isJam = false, bool isExercise = false)
     {
         StopLiveMonitor();
         CloseAsioControlPanelHandle();
@@ -1540,37 +1562,42 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _liveMonitorBackend = _createLiveMonitorBackend(SelectedAudioBackend);
             var inputRing = isJam ? null : new SpscRingBuffer(65536);
 
-            var proc = new LiveMonitorProcessor(inputRing);
+            var proc = new LiveMonitorProcessor(inputRing, () => _muteMonitorForCapture,
+                isExercise && SelectedExercise.IsSprint ? _chordCues : null);
             _liveMonitorBackend.Start(_settings.ToAudioConfig(), proc);
 
             int actualSampleRate = _liveMonitorBackend.SampleRate > 0
                 ? _liveMonitorBackend.SampleRate
                 : (_settings.SampleRate > 0 ? _settings.SampleRate : 48000);
+            if (isExercise) _chordCues.SampleRate = actualSampleRate;
             _liveAmpEngine = new GuitarAmpEngine(actualSampleRate)
             {
                 MonitoringEnabled = enableGuitarOutput,
                 MonitorVolume = GuitarMonitorVolume
             };
-            _liveAmpEngine.SetPreset(BuildCurrentTonePreset());
+            _liveAmpEngine.SetPreset(isExercise ? TonePresetLibrary.CleanSparkle : BuildCurrentTonePreset());
             proc.SetAmp(_liveAmpEngine);
 
-            var tuner = isJam ? null : new TunerEngine(actualSampleRate, 4096);
+            var tuner = isJam || isExercise ? null : new TunerEngine(actualSampleRate, 4096);
+            var detector = isExercise ? new ExerciseDetector(actualSampleRate) : null;
             _tunerCts = new CancellationTokenSource();
-            IsTunerRunning = !isJam;
+            IsTunerRunning = tuner is not null;
             IsLiveJamRunning = isJam;
+            ExerciseRunning = isExercise;
 
             var token = _tunerCts.Token;
             _ = Task.Run(async () =>
             {
-                float[] chunk = new float[512];
+                float[] chunk = new float[detector?.HopSize ?? 512];
                 var lastTick = DateTime.UtcNow;
                 while (!token.IsCancellationRequested)
                 {
                     int totalRead = 0;
                     int read;
-                    while (inputRing is not null && (read = inputRing.Read(chunk)) > 0)
+                    while (inputRing is not null && inputRing.AvailableRead >= chunk.Length && (read = inputRing.Read(chunk)) > 0)
                     {
-                        tuner!.PushSamples(chunk.AsSpan(0, read));
+                        if (detector is not null) CheckExerciseHop(detector, chunk, token);
+                        else tuner!.PushSamples(chunk.AsSpan(0, read));
                         totalRead += read;
                     }
 
@@ -1605,6 +1632,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void StopLiveMonitor()
     {
+        if (ExerciseRunning)
+        {
+            StopSprintClock();
+            ExerciseRunning = false;
+            ExerciseFeedback = "Пауза. Можно продолжить с этой карточки.";
+            ExerciseMistake = false;
+        }
         IsTunerRunning = false;
         IsLiveJamRunning = false;
         IsAudioTesting = false;
@@ -1815,6 +1849,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _settings.SoundFontPath = string.IsNullOrWhiteSpace(SoundFontPath) ? null : SoundFontPath;
         _settings.GuitarMonitoringEnabled = GuitarMonitoringEnabled;
         _settings.GuitarMonitorVolume = GuitarMonitorVolume;
+        _settings.PlayChordCues = PlayChordCues;
         _settings.AutoTuneBeforeSong = AutoTuneBeforeSong;
         _settingsService.Save(_settings);
     }
@@ -1833,6 +1868,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        StopExample();
+        MatchSystemAudioCommand.Cancel();
         if (IsFreePlayVisible)
         {
             _settings.FreePlayTone = BuildCurrentTonePreset();
@@ -1847,7 +1884,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     // RT-SAFE processor for live Tuner & Tone Studio monitoring (guitar -> speakers + raw DI -> tuner ring)
-    private sealed class LiveMonitorProcessor(SpscRingBuffer? ring) : IAudioProcessor
+    private sealed class LiveMonitorProcessor(SpscRingBuffer? ring, Func<bool> isMuted, ChordCuePlayer? cues) : IAudioProcessor
     {
         private volatile GuitarAmpEngine? _amp;
         private float _peak;
@@ -1859,7 +1896,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             ring?.Write(input);
             output.Clear();
-            _amp?.ProcessAndMixStereo(input, output);
+            var amp = _amp;
+            amp?.ProcessAndMixStereo(input, output);
+            // Only the raw guitar enters the detector. Cues go straight to the stereo output.
+            if (amp is not null) cues?.Mix(output, amp.MonitorVolume);
+            // Keep the input meter and effects running, including delay and reverb tails.
+            if (isMuted()) output.Clear();
 
             float peak = 0f;
             for (int i = 0; i < input.Length; i++)

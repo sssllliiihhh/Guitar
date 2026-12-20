@@ -1,0 +1,144 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FretRun.App.ViewModels"
+             xmlns:ctrl="using:FretRun.App.Controls"
+             x:Class="FretRun.App.Views.ExercisesView"
+             x:DataType="vm:MainWindowViewModel">
+  <UserControl.Styles>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="14,11" />
+      <Setter Property="Margin" Value="0,2" />
+      <Setter Property="CornerRadius" Value="9" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1C3734" />
+      <Setter Property="Foreground" Value="{StaticResource Mint}" />
+    </Style>
+    <Style Selector="Window.short ListBoxItem">
+      <Setter Property="Padding" Value="14,8" />
+    </Style>
+    <Style Selector="TextBlock.secondary">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="TextBlock.mistake">
+      <Setter Property="Foreground" Value="#FFB68B" />
+    </Style>
+  </UserControl.Styles>
+  <Grid RowDefinitions="Auto,*" RowSpacing="20">
+    <Grid ColumnDefinitions="*,Auto">
+      <TextBlock Text="Упражнения" Classes="title" />
+      <StackPanel Orientation="Horizontal" Grid.Column="1" Spacing="14" VerticalAlignment="Center">
+        <TextBlock Text="E Standard   ·   Без каподастра" Classes="secondary" VerticalAlignment="Center" />
+        <CheckBox Content="В колонки" IsChecked="{Binding GuitarMonitoringEnabled}" />
+        <TextBlock Text="Вход" Classes="secondary" VerticalAlignment="Center" />
+        <ProgressBar Width="75" Height="6" Value="{Binding TestInputLevel}" Foreground="{StaticResource Mint}" VerticalAlignment="Center" />
+      </StackPanel>
+    </Grid>
+    <Grid Grid.Row="1" ColumnDefinitions="248,*" ColumnSpacing="16">
+      <Border Classes="card" Padding="10,16">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <TextBlock Classes="label" Text="ТРЕНИРОВКА" Margin="14,0,0,10" />
+          <ListBox Grid.Row="1" ItemsSource="{Binding Exercises}" SelectedItem="{Binding SelectedExercise, Mode=TwoWay}"
+                   SelectionMode="AlwaysSelected" Background="Transparent" Padding="0" BorderThickness="0">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ExerciseSet">
+                <StackPanel Spacing="4">
+                  <TextBlock FontWeight="SemiBold" FontSize="15" Text="{Binding Title}" />
+                  <TextBlock Classes="secondary" Text="{Binding Description}" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <StackPanel Grid.Row="2" Spacing="7" Margin="14,10,6,2" IsVisible="{Binding !SelectedExercise.IsSprint}">
+            <TextBlock Classes="label" Text="КАК ЧИТАТЬ СХЕМУ" Margin="0,0,0,4" />
+            <TextBlock Classes="secondary" Text="6-я струна слева, 1-я справа" />
+            <TextBlock Classes="secondary"><Run Foreground="{StaticResource Mint}" Text="○  " />Открытая струна</TextBlock>
+            <TextBlock Classes="secondary"><Run Foreground="#FFAC8A" Text="×  " />Не играть</TextBlock>
+            <TextBlock Text="Цифры в кружках — пальцы от указательного (1) до мизинца (4)." TextWrapping="Wrap" Classes="secondary" />
+          </StackPanel>
+          <StackPanel Grid.Row="2" Spacing="6" Margin="14,10,10,2" IsVisible="{Binding SelectedExercise.IsSprint}">
+            <TextBlock Classes="label" Text="ЛИЧНЫЙ РЕКОРД" />
+            <TextBlock FontWeight="Bold" FontSize="24" Foreground="{StaticResource Mint}"
+                       Text="{Binding SprintBest, StringFormat='{}{0} за минуту'}" />
+            <TextBlock Classes="secondary" TextWrapping="Wrap" Text="За верный аккорд получите одно очко. Ошибка или пропуск не добавляют очков." />
+          </StackPanel>
+        </Grid>
+      </Border>
+      <Border Grid.Column="1" Classes="card" Padding="20">
+        <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="14">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="16">
+            <TextBlock Text="{Binding SelectedExercise.Title}" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Перемешать" Padding="9,4" IsVisible="{Binding SelectedExercise.CanShuffle}"
+                    Command="{Binding ShuffleExerciseCommand}" ToolTip.Tip="Начать заново в случайном порядке" />
+            <TextBlock Grid.Column="2" Text="{Binding ExerciseStep}" Foreground="{StaticResource Mint}" VerticalAlignment="Center" FontSize="20" FontWeight="SemiBold" />
+          </Grid>
+          <ProgressBar Grid.Row="1" Height="5" Value="{Binding ExerciseProgress}" Foreground="{StaticResource Mint}" />
+          <Grid Grid.Row="2" IsVisible="{Binding !SelectedExercise.IsSprint}">
+            <Grid ColumnDefinitions="4*,6*" ColumnSpacing="10" IsVisible="{Binding !ExerciseComplete}">
+              <StackPanel Spacing="6" VerticalAlignment="Center">
+                <TextBlock Classes="label" Text="СЫГРАЙТЕ" />
+                <TextBlock Text="{Binding ExerciseCard.Name}" FontSize="68" FontWeight="Bold" Foreground="{StaticResource Mint}" />
+                <TextBlock Text="{Binding ExerciseCard.Caption}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" IsVisible="{Binding ShowFingering}" />
+                <TextBlock Text="{Binding ExerciseCard.Instruction}" Classes="secondary" TextWrapping="Wrap" IsVisible="{Binding ShowFingering}" />
+                <TextBlock Text="{Binding ExerciseNext}" Classes="secondary" Margin="0,16,0,0" />
+                <Button Content="{Binding ExampleAction}" Command="{Binding ToggleExampleCommand}" Margin="0,6,0,0"
+                        ToolTip.Tip="Приостановить проверку и послушать пример" />
+              </StackPanel>
+              <Viewbox Grid.Column="1" IsVisible="{Binding ShowFingering}" MaxWidth="390">
+                <ctrl:ChordDiagram Width="300" Height="285" Card="{Binding ExerciseCard}" AutomationProperties.Name="{Binding ExerciseCard.Frets}" />
+              </Viewbox>
+              <TextBlock Grid.Column="1" IsVisible="{Binding !ShowFingering}" Text="Сыграйте по памяти" Classes="secondary"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Grid>
+            <StackPanel IsVisible="{Binding ExerciseComplete}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16">
+              <TextBlock Text="✓" Foreground="{StaticResource Mint}" FontSize="54" HorizontalAlignment="Center" />
+              <TextBlock Text="Тренировка завершена" FontSize="23" FontWeight="SemiBold" />
+            </StackPanel>
+          </Grid>
+          <Grid Grid.Row="2" IsVisible="{Binding SelectedExercise.IsSprint}">
+            <Grid IsVisible="{Binding !ShowSprintHint}">
+            <StackPanel VerticalAlignment="Center" Spacing="8" IsVisible="{Binding !ExerciseComplete}">
+              <TextBlock Text="СЫГРАЙТЕ ПО ПАМЯТИ" Classes="label" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding SprintPrompt}" FontSize="120" FontWeight="Bold" HorizontalAlignment="Center"
+                         Foreground="{StaticResource Mint}" />
+              <TextBlock Text="{Binding SprintHits, StringFormat='Счёт   {0}'}" FontWeight="SemiBold" FontSize="23" HorizontalAlignment="Center" />
+            </StackPanel>
+            </Grid>
+            <Grid ColumnDefinitions="4*,6*" ColumnSpacing="8" IsVisible="{Binding ShowSprintHint}">
+              <StackPanel VerticalAlignment="Center" Spacing="8">
+                <TextBlock Classes="label" Text="ПОДСКАЗКА" />
+                <TextBlock Text="{Binding SprintPrompt}" FontSize="68" FontWeight="Bold" Foreground="{StaticResource Mint}" />
+                <TextBlock Text="{Binding ExerciseCard.Instruction}" TextWrapping="Wrap" />
+                <TextBlock Text="Цифры — пальцы от указательного (1) до мизинца (4)." Classes="secondary" TextWrapping="Wrap" />
+              </StackPanel>
+              <Viewbox Grid.Column="1" MaxWidth="390">
+                <ctrl:ChordDiagram Width="300" Height="285" Card="{Binding ExerciseCard}" AutomationProperties.Name="{Binding ExerciseCard.Frets}" />
+              </Viewbox>
+            </Grid>
+            <StackPanel VerticalAlignment="Center" Spacing="10" IsVisible="{Binding ExerciseComplete}">
+              <TextBlock Text="СЫГРАНО ВЕРНО" Classes="label" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding SprintHits}" FontSize="94" FontWeight="Bold" Foreground="{StaticResource Mint}" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding SprintBest, StringFormat='Личный рекорд   {0}'}" FontSize="18" HorizontalAlignment="Center" />
+            </StackPanel>
+          </Grid>
+          <Border Grid.Row="3" Background="#11151B" Padding="14,12" CornerRadius="10">
+            <StackPanel Spacing="7">
+              <TextBlock Text="{Binding ExerciseFeedback}" TextWrapping="Wrap" Classes.mistake="{Binding ExerciseMistake}" />
+              <TextBlock Text="{Binding ExerciseScore}" Classes="secondary" />
+            </StackPanel>
+          </Border>
+          <Grid Grid.Row="4" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+            <Button Classes="primary" Content="{Binding ExerciseAction}" Command="{Binding ToggleExerciseCommand}" MinWidth="106" />
+            <Button Grid.Column="1" Content="Пропустить" Command="{Binding SkipExerciseCardCommand}" IsVisible="{Binding !ExerciseComplete}" IsEnabled="{Binding CanSkipExercise}" />
+            <Button Grid.Column="2" Content="Сначала" Command="{Binding ResetExerciseCommand}" />
+            <CheckBox Grid.Column="4" IsChecked="{Binding ShowFingering}" Content="Схема" IsVisible="{Binding !SelectedExercise.IsSprint}" />
+            <CheckBox Grid.Column="4" IsChecked="{Binding PlayChordCues}" Content="Звук аккорда" IsVisible="{Binding SelectedExercise.IsSprint}"
+                      ToolTip.Tip="Проигрывать каждый новый аккорд на электрогитаре" />
+          </Grid>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

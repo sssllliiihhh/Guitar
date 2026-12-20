@@ -15,7 +15,8 @@ public readonly record struct ChordVerifyOptions(
     float MaxForeignRatio = 0.11f,
     float CentsTolerance = 42f,
     float WrongStringThreshold = 0.22f,
-    bool AllowTwoOfThree = false)
+    bool AllowTwoOfThree = false,
+    bool RequirePitchClasses = false)
 {
     public static ChordVerifyOptions Relaxed { get; } = new(
         MinSignalRms: 0.004f,
@@ -70,7 +71,7 @@ public sealed class ChordVerifier : IChordVerifier
         _fft.ComputeMagnitude(_real, _imag, _mag);
 
         // 1. Extract sharp local spectral peaks with parabolic frequency interpolation.
-        int peakCount = ExtractSpectralPeaks(sampleRate);
+        int peakCount = ExtractSpectralPeaks(sampleRate, options.RequirePitchClasses ? .018f : .035f);
         if (peakCount == 0)
         {
             return new ChordVerification(0f, 0, expectedMidi.Length, 1f, false);
@@ -102,6 +103,7 @@ public sealed class ChordVerifier : IChordVerifier
         Span<float> expectedEnergy = stackalloc float[expectedCount];
         float maxExpected = 0f;
         float totalExpected = 0f;
+        int expectedClasses = 0, heardClasses = 0;
 
         // Track which extracted peaks are explained by expected notes' harmonics (1..8).
         Span<bool> peakExplained = stackalloc bool[peakCount];
@@ -115,6 +117,14 @@ public sealed class ChordVerifier : IChordVerifier
         {
             int m = uniqueExpected[i];
             float f1 = MatchPeak(m, 1, peakCount, centsTol: cents1, peakExplained);
+            if (options.RequirePitchClasses)
+            {
+                // An open bass string can supply several upper harmonics of a chord
+                // on its own. Require a fundamental for each distinct chord tone.
+                int bit = 1 << (m % 12);
+                expectedClasses |= bit;
+                if (f1 > 0) heardClasses |= bit;
+            }
             float f2 = MatchPeak(m, 2, peakCount, centsTol: cents2, peakExplained);
             float f3 = MatchPeak(m, 3, peakCount, centsTol: cents3, peakExplained);
             float f4 = MatchPeak(m, 4, peakCount, centsTol: cents3, peakExplained);
@@ -253,14 +263,16 @@ public sealed class ChordVerifier : IChordVerifier
         float effectiveMaxForeign = expectedCount <= 2 ? MathF.Max(options.MaxForeignRatio, 0.22f) : options.MaxForeignRatio;
 
         bool isMatch = matched >= requiredMatches
+            && heardClasses == expectedClasses
             && (expectedCount <= 2 || !hasClearWrongString)
             && foreignRatio <= effectiveMaxForeign
             && score >= options.MinScoreThreshold;
 
+        if (!isMatch) Console.WriteLine($"reject {heardClasses}/{expectedClasses} wrong={maxUnexplainedHarmonicPair / avgExpectedPeak} foreign={foreignRatio} score={score}");
         return new ChordVerification(score, matched, expectedCount, foreignRatio, isMatch);
     }
 
-    private int ExtractSpectralPeaks(int sampleRate)
+    private int ExtractSpectralPeaks(int sampleRate, float relativeFloor)
     {
         double binWidth = sampleRate / (double)FftSize;
         int minBin = Math.Max(2, (int)Math.Floor(60.0 / binWidth));
@@ -280,8 +292,8 @@ public sealed class ChordVerifier : IChordVerifier
             return 0;
         }
 
-        // Ignore noise floor peaks below 3.5% of the strongest spectral peak.
-        float peakFloor = maxMag * 0.035f;
+        // Quiet strings still need a visible fundamental when checking every chord tone.
+        float peakFloor = maxMag * relativeFloor;
         int count = 0;
 
         for (int b = minBin; b <= maxBin && count < MaxPeaks; b++)

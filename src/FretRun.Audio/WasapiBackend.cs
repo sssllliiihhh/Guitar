@@ -193,7 +193,7 @@ public sealed class WasapiBackend : IAudioBackend
             return;
         }
 
-        int frames = DecodeSelectedChannel(e.Buffer, e.BytesRecorded, _captureFormat, _selectedInputChannel, _captureTemp);
+        int frames = DecodeSelectedChannel(e.Buffer.AsSpan(0, e.BytesRecorded), _captureFormat, _selectedInputChannel, _captureTemp);
         if (frames <= 0)
         {
             return;
@@ -278,7 +278,7 @@ public sealed class WasapiBackend : IAudioBackend
         return null;
     }
 
-    private static int DecodeSelectedChannel(byte[] buffer, int bytesRecorded, WaveFormat fmt, int channel, float[] dest)
+    internal static int DecodeSelectedChannel(ReadOnlySpan<byte> buffer, WaveFormat fmt, int channel, Span<float> dest)
     {
         int chCount = Math.Max(1, fmt.Channels);
         int ch = Math.Clamp(channel, 0, chCount - 1);
@@ -288,7 +288,7 @@ public sealed class WasapiBackend : IAudioBackend
 
         if (isFloat && fmt.BitsPerSample == 32)
         {
-            var floats = MemoryMarshal.Cast<byte, float>(buffer.AsSpan(0, bytesRecorded));
+            var floats = MemoryMarshal.Cast<byte, float>(buffer);
             int frames = Math.Min(floats.Length / chCount, dest.Length);
             for (int i = 0; i < frames; i++)
             {
@@ -300,7 +300,7 @@ public sealed class WasapiBackend : IAudioBackend
 
         if (fmt.BitsPerSample == 32)
         {
-            var ints = MemoryMarshal.Cast<byte, int>(buffer.AsSpan(0, bytesRecorded));
+            var ints = MemoryMarshal.Cast<byte, int>(buffer);
             int frames = Math.Min(ints.Length / chCount, dest.Length);
             const float inv32 = 1f / 2147483648f;
             for (int i = 0; i < frames; i++)
@@ -313,7 +313,7 @@ public sealed class WasapiBackend : IAudioBackend
 
         if (fmt.BitsPerSample == 16)
         {
-            var shorts = MemoryMarshal.Cast<byte, short>(buffer.AsSpan(0, bytesRecorded));
+            var shorts = MemoryMarshal.Cast<byte, short>(buffer);
             int frames = Math.Min(shorts.Length / chCount, dest.Length);
             const float inv16 = 1f / 32768f;
             for (int i = 0; i < frames; i++)
@@ -327,7 +327,7 @@ public sealed class WasapiBackend : IAudioBackend
         if (fmt.BitsPerSample == 24)
         {
             int frameBytes = chCount * 3;
-            int frames = Math.Min(bytesRecorded / frameBytes, dest.Length);
+            int frames = Math.Min(buffer.Length / frameBytes, dest.Length);
             const float inv24 = 1f / 8388608f;
             for (int i = 0; i < frames; i++)
             {
