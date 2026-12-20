@@ -101,8 +101,10 @@ public sealed class ChordVerifier : IChordVerifier
 
         // 3. Measure harmonic-peak salience for every expected note.
         Span<float> expectedEnergy = stackalloc float[expectedCount];
+        Span<float> fundamentalEnergy = stackalloc float[expectedCount];
         float maxExpected = 0f;
         float totalExpected = 0f;
+        float maxFundamental = 0f;
         int expectedClasses = 0, heardClasses = 0;
 
         // Track which extracted peaks are explained by expected notes' harmonics (1..8).
@@ -123,7 +125,8 @@ public sealed class ChordVerifier : IChordVerifier
                 // on its own. Require a fundamental for each distinct chord tone.
                 int bit = 1 << (m % 12);
                 expectedClasses |= bit;
-                if (f1 > 0) heardClasses |= bit;
+                fundamentalEnergy[i] = f1;
+                maxFundamental = MathF.Max(maxFundamental, f1);
             }
             float f2 = MatchPeak(m, 2, peakCount, centsTol: cents2, peakExplained);
             float f3 = MatchPeak(m, 3, peakCount, centsTol: cents3, peakExplained);
@@ -144,6 +147,18 @@ public sealed class ChordVerifier : IChordVerifier
             if (salience > maxExpected)
             {
                 maxExpected = salience;
+            }
+        }
+
+        if (options.RequirePitchClasses)
+        {
+            float fundamentalFloor = maxFundamental * 0.08f;
+            for (int i = 0; i < expectedCount; i++)
+            {
+                if (maxFundamental > 0f && fundamentalEnergy[i] >= fundamentalFloor)
+                {
+                    heardClasses |= 1 << (uniqueExpected[i] % 12);
+                }
             }
         }
 
@@ -268,7 +283,6 @@ public sealed class ChordVerifier : IChordVerifier
             && foreignRatio <= effectiveMaxForeign
             && score >= options.MinScoreThreshold;
 
-        if (!isMatch) Console.WriteLine($"reject {heardClasses}/{expectedClasses} wrong={maxUnexplainedHarmonicPair / avgExpectedPeak} foreign={foreignRatio} score={score}");
         return new ChordVerification(score, matched, expectedCount, foreignRatio, isMatch);
     }
 

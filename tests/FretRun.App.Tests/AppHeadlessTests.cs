@@ -535,7 +535,10 @@ public sealed class AppHeadlessTests
         }
         var openE = SyntheticGuitar.RenderChord([40], .55);
         foreach (var chord in cards.Where(c => c.Midi.Length > 1))
-            Assert.False(Assert.Single(Play(chord, openE)).Correct, chord.Name);
+        {
+            var attempts = Play(chord, openE);
+            Assert.False(Assert.Single(attempts).Correct, $"{chord.Name}: {string.Join(", ", attempts)}");
+        }
         foreach (var chord in ExerciseSet.All.Single(s => s.IsSprint).Cards)
         {
             var audio = SyntheticGuitar.RenderChord(chord.Midi, .45, new GuitarRenderOptions(SampleRate: 44100));
