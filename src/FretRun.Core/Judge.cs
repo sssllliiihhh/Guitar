@@ -5,7 +5,7 @@ namespace FretRun.Core;
 /// <summary>
 /// Evaluates played notes and chords against a normalized Song chart.
 /// Supports timing windows, pitch tolerance, octave forgiveness, chord verification,
-/// Wait mode, technique verification, combo/multiplier scoring, and per-measure/section statistics.
+/// Wait mode, technique verification, combo tracking, and per-measure/section statistics.
 /// </summary>
 public sealed class Judge
 {
@@ -32,7 +32,6 @@ public sealed class Judge
     private readonly int[] _tuningVotes = new int[AlternateTunings.Length];
     private Tuning? _detectedPlayerTuning;
 
-    private int _score;
     private int _combo;
     private int _maxCombo;
     private int _perfectCount;
@@ -53,7 +52,10 @@ public sealed class Judge
         _detectedPlayerTuning = _options.PlayerTuning;
     }
 
-    public int Score => _score;
+    /// <summary>Score in hundredths of a percentage point (10000 is 100%).</summary>
+    public int Score => (int)Math.Round(AccuracyPercent * 100);
+    public int FailedCount => _missCount + _wrongCount;
+    public double AccuracyPercent => AccuracyFromFailures(_events.Count, FailedCount);
     public int Combo => _combo;
     public int MaxCombo => _maxCombo;
     public int Multiplier => ComputeMultiplier(_combo);
@@ -69,6 +71,9 @@ public sealed class Judge
         >= 10 => 2,
         _ => 1
     };
+
+    internal static double AccuracyFromFailures(int total, int failed) =>
+        total > 0 ? (total - failed) * 100.0 / total : 100.0;
 
     /// <summary>
     /// Returns the next unjudged event that Wait Mode should pause before, if any.
@@ -100,12 +105,13 @@ public sealed class Judge
     }
 
     /// <summary>
-    /// Repositions the judge to <paramref name="songSeconds"/> without penalizing skipped notes before that timestamp.
-    /// Notes at or after <paramref name="songSeconds"/> become playable again (supports jumping forward or backward to any section).
+    /// Repositions playback without changing the recorded attempt for any note.
+    /// Unplayed notes count as missed when a live run finishes.
     /// </summary>
     public void SeekToTime(double songSeconds)
     {
         _nextUnjudgedIndex = 0;
+        _combo = 0;
         for (int i = 0; i < _events.Count; i++)
         {
             if (_events[i].TimeSec < songSeconds - 0.05)
@@ -116,8 +122,19 @@ public sealed class Judge
             else
             {
                 _judged[i] = false;
-                _grades[i] = null;
             }
+        }
+    }
+
+    /// <summary>Credits scheduled demo notes using the same clock that drives the guitar sampler.</summary>
+    public void AdvanceDemoTime(double songSeconds, List<JudgeEvent> emitted)
+    {
+        AdvancePointer();
+        while (_nextUnjudgedIndex < _events.Count && _events[_nextUnjudgedIndex].TimeSec <= songSeconds)
+        {
+            int index = _nextUnjudgedIndex;
+            var note = _events[index];
+            emitted.Add(RecordResult(index, HitGrade.Perfect, 0, note.IsDeadNoteEvent ? null : note.PrimaryMidi, null));
         }
     }
 
@@ -286,7 +303,9 @@ public sealed class Judge
                 return -1;
             }
 
-            if (!includeChords && _events[_nextUnjudgedIndex].IsChord)
+            var next = _events[_nextUnjudgedIndex];
+            if (compensatedSongSeconds < next.TimeSec - (_options.OkWindowMs / 1000.0)
+                || (!includeChords && next.IsChord))
             {
                 return -1;
             }
@@ -334,7 +353,7 @@ public sealed class Judge
     {
         for (int i = 0; i < _events.Count; i++)
         {
-            if (!_judged[i])
+            if (!_grades[i].HasValue)
             {
                 var ev = RecordResult(i, HitGrade.Miss, _options.OkWindowMs, null, null);
                 remainingEmitted?.Add(ev);
@@ -346,9 +365,7 @@ public sealed class Judge
 
     public SessionResult BuildResultSnapshot()
     {
-        int total = _events.Count;
-        int hits = _perfectCount + _goodCount + _okCount;
-        double accuracy = total > 0 ? (hits * 100.0) / total : 100.0;
+        double accuracy = AccuracyPercent;
         int stars = accuracy switch
         {
             >= 96.0 => 5,
@@ -394,6 +411,7 @@ public sealed class Judge
         {
             int secTotal = 0;
             int secHit = 0;
+            int secFailed = 0;
             for (int i = 0; i < _events.Count; i++)
             {
                 double t = _events[i].TimeSec;
@@ -404,10 +422,14 @@ public sealed class Judge
                     {
                         secHit++;
                     }
+                    else if (_grades[i] is HitGrade.Miss or HitGrade.WrongNote)
+                    {
+                        secFailed++;
+                    }
                 }
             }
 
-            double secAcc = secTotal > 0 ? (secHit * 100.0) / secTotal : 100.0;
+            double secAcc = AccuracyFromFailures(secTotal, secFailed);
             sections.Add(new SectionStats(sec.Name, sec.StartSec, sec.EndSec, secTotal, secHit, secAcc));
         }
 
@@ -417,7 +439,7 @@ public sealed class Judge
             .FirstOrDefault();
 
         return new SessionResult(
-            _score,
+            (int)Math.Round(accuracy * 100),
             _maxCombo,
             accuracy,
             stars,
@@ -572,17 +594,7 @@ public sealed class Judge
     private JudgeEvent RecordResult(int index, HitGrade grade, double timingErrMs, int? detectedMidi, string? techniqueFeedback)
     {
         _judged[index] = true;
-        _grades[index] = grade;
-
-        int basePoints = grade switch
-        {
-            HitGrade.Perfect => 100,
-            HitGrade.Good => 70,
-            HitGrade.Ok => 40,
-            _ => 0
-        };
-
-        if (basePoints > 0)
+        if (grade is HitGrade.Perfect or HitGrade.Good or HitGrade.Ok)
         {
             _combo++;
             if (_combo > _maxCombo)
@@ -595,21 +607,23 @@ public sealed class Judge
             _combo = 0;
         }
 
-        int mult = Multiplier;
-        int awarded = basePoints * mult;
-        _score += awarded;
-
-        switch (grade)
+        int previousScore = Score;
+        // Replaying a note after seeking refreshes feedback without scoring it twice.
+        if (!_grades[index].HasValue)
         {
-            case HitGrade.Perfect: _perfectCount++; break;
-            case HitGrade.Good: _goodCount++; break;
-            case HitGrade.Ok: _okCount++; break;
-            case HitGrade.Miss: _missCount++; break;
-            case HitGrade.WrongNote: _wrongCount++; break;
+            _grades[index] = grade;
+            switch (grade)
+            {
+                case HitGrade.Perfect: _perfectCount++; break;
+                case HitGrade.Good: _goodCount++; break;
+                case HitGrade.Ok: _okCount++; break;
+                case HitGrade.Miss: _missCount++; break;
+                case HitGrade.WrongNote: _wrongCount++; break;
+            }
         }
 
         AdvancePointer();
-        return new JudgeEvent(index, grade, timingErrMs, detectedMidi, awarded, _combo, mult, techniqueFeedback);
+        return new JudgeEvent(index, grade, timingErrMs, detectedMidi, Score - previousScore, _combo, Multiplier, techniqueFeedback);
     }
 
     private void AdvancePointer()

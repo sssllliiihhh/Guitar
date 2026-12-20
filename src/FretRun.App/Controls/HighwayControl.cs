@@ -19,6 +19,12 @@ namespace FretRun.App.Controls;
 /// </summary>
 public sealed class HighwayControl : Control
 {
+    public static readonly StyledProperty<int> RowCountProperty =
+        AvaloniaProperty.Register<HighwayControl, int>(nameof(RowCount), defaultValue: 1,
+            coerce: (_, count) => Math.Clamp(count, 1, 3));
+
+    static HighwayControl() => AffectsRender<HighwayControl>(RowCountProperty);
+
     // Rocksmith-inspired string lane colors (index 0 = 6th string low E, index 5 = 1st string high E).
     private static readonly SKColor[] StringColors =
     [
@@ -32,8 +38,10 @@ public sealed class HighwayControl : Control
 
     private Song? _song;
     private IReadOnlyList<ChartEvent> _events = [];
+    private string[] _stringLabels = ["S6", "S5", "S4", "S3", "S2", "S1"];
     private double _currentTimeSec;
     private double _lookAheadSec = 3.0;
+    private double _longestSustainSec;
     private float _inputLevel;
     private string _feedbackText = string.Empty;
     private HitGrade? _lastGrade;
@@ -60,13 +68,26 @@ public sealed class HighwayControl : Control
     public double LookAheadSec
     {
         get => _lookAheadSec;
-        set => _lookAheadSec = Math.Clamp(value, 1.2, 6.0);
+        set
+        {
+            _lookAheadSec = Math.Clamp(value, 1.2, 6.0);
+            InvalidateVisual();
+        }
     }
+
+    public int RowCount { get => GetValue(RowCountProperty); set => SetValue(RowCountProperty, value); }
 
     public void LoadSong(Song song, IReadOnlyList<ChartEvent>? activeEvents = null)
     {
         _song = song;
         _events = activeEvents ?? song.Events;
+        _stringLabels = song.Tuning.OpenStringMidi
+            .Select(midi => MusicTheory.MidiToNoteName(midi + song.Tuning.Capo))
+            .ToArray();
+        _longestSustainSec = 0;
+        foreach (var ev in _events)
+            foreach (var note in ev.Notes)
+                _longestSustainSec = Math.Max(_longestSustainSec, note.DurationSec);
         _eventGrades = new HitGrade?[_events.Count];
         _currentTimeSec = 0.0;
         _feedbackText = string.Empty;
@@ -209,9 +230,12 @@ public sealed class HighwayControl : Control
             _res,
             _song,
             _events,
+            _stringLabels,
             _eventGrades,
             _currentTimeSec,
             _lookAheadSec,
+            RowCount,
+            _longestSustainSec,
             _inputLevel,
             _feedbackText,
             _lastGrade,
@@ -224,9 +248,12 @@ public sealed class HighwayControl : Control
         HighwayRenderResources res,
         Song? song,
         IReadOnlyList<ChartEvent> events,
+        string[] stringLabels,
         HitGrade?[] eventGrades,
         double currentTimeSec,
         double lookAheadSec,
+        int rowCount,
+        double longestSustainSec,
         float inputLevel,
         string feedbackText,
         HitGrade? lastGrade,
@@ -257,55 +284,34 @@ public sealed class HighwayControl : Control
             canvas.DrawRect(0, 0, w, h, res.BackgroundPaint);
 
             float sectionBarH = 30f;
+            int stringCount = stringLabels.Length;
+            if (rowCount > 1)
+            {
+                DrawWrappedHighway(canvas, w, h, sectionBarH, stringCount);
+                DrawFeedback(canvas, w, sectionBarH);
+                canvas.Restore();
+                return;
+            }
+
             float fretboardH = Math.Clamp(h * 0.23f, 86f, 128f);
             float highwayTop = sectionBarH + 22f;
             float highwayBottom = h - fretboardH - 10f;
             float highwayH = Math.Max(120f, highwayBottom - highwayTop);
 
-            int stringCount = song?.Tuning.StringCount ?? 6;
             float laneSpacing = highwayH / Math.Max(1, stringCount);
             float strikeX = Math.Clamp(w * 0.18f, 110f, 220f);
             float pixelsPerSec = (w - strikeX - 24f) / (float)lookAheadSec;
 
             // 2. Section header band
-            DrawSectionBanner(canvas, w, sectionBarH, strikeX, pixelsPerSec);
+            DrawSectionBanner(canvas, w, sectionBarH, strikeX, pixelsPerSec, currentTimeSec);
 
-            // 3. String lanes (top = highest string index N-1, bottom = lowest string index 0 — standard TAB order)
-            for (int s = 0; s < stringCount; s++)
-            {
-                float y = StringToY(s, stringCount, highwayTop, laneSpacing);
-                var col = StringColors[s % StringColors.Length];
-
-                // Subtle alternating lane tint
-                res.LaneBgPaint.Color = s % 2 == 0 ? new SKColor(0x16, 0x1B, 0x26) : new SKColor(0x12, 0x16, 0x20);
-                canvas.DrawRect(strikeX - 60f, y - laneSpacing * 0.5f, w - strikeX + 60f, laneSpacing, res.LaneBgPaint);
-
-                // String wire (thicker for lower strings)
-                res.StringLinePaint.Color = col.WithAlpha(165);
-                res.StringLinePaint.StrokeWidth = 1.4f + (stringCount - 1 - s) * 0.45f;
-                canvas.DrawLine(strikeX - 54f, y, w - 12f, y, res.StringLinePaint);
-
-                // Open-string tuning label on the left
-                string noteLabel = song is not null && s < song.Tuning.OpenStringMidi.Length
-                    ? MusicTheory.MidiToNoteName(song.Tuning.OpenStringMidi[s] + song.Tuning.Capo)
-                    : $"S{stringCount - s}";
-                res.LabelPaint.Color = col;
-                canvas.DrawText(noteLabel, 24f, y + 5f, SKTextAlign.Left, res.SmallBoldFont, res.LabelPaint);
-            }
+            DrawStringLanes(canvas, w, highwayTop, laneSpacing, strikeX - 60f, stringCount, compact: false);
 
             // 4. Vertical beat grid lines
-            DrawBeatGrid(canvas, highwayTop, highwayBottom, strikeX, pixelsPerSec, w);
+            DrawBeatGrid(canvas, highwayTop, highwayBottom, strikeX, pixelsPerSec, w, currentTimeSec,
+                currentTimeSec + lookAheadSec, showLeadIn: true);
 
-            // 5. Strike line with glow + hit flash
-            float flashAlpha = feedbackAgeSec < 0.35 ? (float)(1.0 - feedbackAgeSec / 0.35) : 0f;
-            SKColor strikeColor = isWaiting
-                ? new SKColor(0xF5, 0x9E, 0x0B)
-                : (flashAlpha > 0f && lastGrade.HasValue ? GradeColor(lastGrade.Value) : new SKColor(0x38, 0xBD, 0xF8));
-
-            res.StrikeGlowPaint.Color = strikeColor.WithAlpha((byte)(55 + flashAlpha * 110));
-            canvas.DrawRect(strikeX - 7f, highwayTop, 14f, highwayH, res.StrikeGlowPaint);
-            res.StrikeLinePaint.Color = strikeColor;
-            canvas.DrawLine(strikeX, highwayTop - 4f, strikeX, highwayBottom + 4f, res.StrikeLinePaint);
+            DrawStrikeLine(canvas, strikeX, highwayTop, highwayBottom);
 
             // 6. Notes & Chords
             ChartEvent? nextUpcoming = null;
@@ -332,7 +338,114 @@ public sealed class HighwayControl : Control
                 DrawChartEvent(canvas, ev, grade, dt, stringCount, highwayTop, laneSpacing, strikeX, pixelsPerSec);
             }
 
-            // 7. Live feedback text & Wait Mode indicator (rendered cleanly in top banner bar)
+            DrawFeedback(canvas, w, sectionBarH);
+            DrawInputMeter(canvas, highwayTop, highwayH);
+            DrawMiniFretboard(canvas, 16f, highwayBottom + 10f, w - 32f, fretboardH - 6f, stringCount, nextUpcoming);
+            canvas.Restore();
+        }
+
+        private void DrawWrappedHighway(SKCanvas canvas, float width, float height, float headerHeight, int stringCount)
+        {
+            const float topPadding = 6f;
+            const float rowGap = 9f;
+            const float rowHeader = 19f;
+            const float startX = 82f;
+            float endX = width - 18f;
+            float rowHeight = (height - headerHeight - topPadding * 2 - rowGap * (rowCount - 1)) / rowCount;
+            float laneSpacing = (rowHeight - rowHeader) / Math.Max(1, stringCount);
+            if (laneSpacing <= 0 || endX <= startX) return;
+
+            var duration = song?.DurationSec ?? 0;
+            double time = Math.Clamp(currentTimeSec, 0, Math.Max(0, duration));
+            double lastTime = Math.Max(0, duration - 0.000001);
+            double currentRowStart = Math.Floor(Math.Min(time, lastTime) / lookAheadSec) * lookAheadSec;
+            float pixelsPerSec = (endX - startX) / (float)lookAheadSec;
+            DrawSectionBanner(canvas, width, headerHeight, startX, pixelsPerSec, currentRowStart);
+
+            for (int row = 0; row < rowCount; row++)
+            {
+                double start = currentRowStart + row * lookAheadSec;
+                if (row > 0 && start >= duration) break;
+                double end = start + lookAheadSec;
+                float headerTop = headerHeight + topPadding + row * (rowHeight + rowGap);
+                float laneTop = headerTop + rowHeader;
+                float laneBottom = headerTop + rowHeight;
+                bool active = row == 0;
+
+                canvas.DrawRect(16f, headerTop, width - 32f, rowHeader, res.HeaderBgPaint);
+                res.LabelPaint.Color = active ? new SKColor(0x7D, 0xD3, 0xFC) : new SKColor(0x94, 0xA3, 0xB8);
+                int wholeSeconds = (int)start;
+                canvas.DrawText($"{wholeSeconds / 60}:{wholeSeconds % 60:00}", 24f, headerTop + 13f,
+                    SKTextAlign.Left, res.TinyFont, res.LabelPaint);
+
+                DrawStringLanes(canvas, width, laneTop, laneSpacing, startX - 43f, stringCount, compact: true);
+                DrawBeatGrid(canvas, laneTop, laneBottom, startX, pixelsPerSec, endX, start, end, showLeadIn: false);
+                if (active)
+                {
+                    float cursor = startX + (float)(time - start) * pixelsPerSec;
+                    DrawStrikeLine(canvas, cursor, laneTop, laneBottom);
+                    DrawInputMeter(canvas, laneTop, laneBottom - laneTop);
+                }
+
+                canvas.Save();
+                canvas.ClipRect(new SKRect(startX - 14f, headerTop, width - 2f, laneBottom));
+                for (int i = FindEventAtOrAfter(start - longestSustainSec); i < events.Count; i++)
+                {
+                    var ev = events[i];
+                    if (ev.TimeSec >= end) break;
+                    bool drawHead = ev.TimeSec >= start;
+                    HitGrade? grade = (uint)i < (uint)eventGrades.Length ? eventGrades[i] : null;
+                    DrawChartEvent(canvas, ev, grade, ev.TimeSec - start, stringCount, laneTop, laneSpacing,
+                        startX, pixelsPerSec, compact: true, drawHead);
+                }
+                canvas.Restore();
+            }
+        }
+
+        private int FindEventAtOrAfter(double time)
+        {
+            int lo = 0;
+            int hi = events.Count;
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                if (events[mid].TimeSec < time) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        }
+
+        private void DrawStringLanes(SKCanvas canvas, float width, float top, float spacing, float left, int stringCount, bool compact)
+        {
+            for (int s = 0; s < stringCount; s++)
+            {
+                float y = StringToY(s, stringCount, top, spacing);
+                var color = StringColors[s % StringColors.Length];
+                res.LaneBgPaint.Color = s % 2 == 0 ? new SKColor(0x16, 0x1B, 0x26) : new SKColor(0x12, 0x16, 0x20);
+                canvas.DrawRect(left, y - spacing * 0.5f, width - left, spacing, res.LaneBgPaint);
+                res.StringLinePaint.Color = color.WithAlpha(165);
+                res.StringLinePaint.StrokeWidth = compact ? 1f : 1.4f + (stringCount - 1 - s) * 0.45f;
+                canvas.DrawLine(left + 6f, y, width - 12f, y, res.StringLinePaint);
+                res.LabelPaint.Color = color;
+                canvas.DrawText(stringLabels[s], compact ? 19f : 24f, y + (compact ? 3f : 5f),
+                    SKTextAlign.Left, compact ? res.CompactFont : res.SmallBoldFont, res.LabelPaint);
+            }
+        }
+
+        private void DrawStrikeLine(SKCanvas canvas, float x, float top, float bottom)
+        {
+            float flashAlpha = feedbackAgeSec < 0.35 ? (float)(1.0 - feedbackAgeSec / 0.35) : 0f;
+            SKColor strikeColor = isWaiting
+                ? new SKColor(0xF5, 0x9E, 0x0B)
+                : (flashAlpha > 0f && lastGrade.HasValue ? GradeColor(lastGrade.Value) : new SKColor(0x38, 0xBD, 0xF8));
+            res.StrikeGlowPaint.Color = strikeColor.WithAlpha((byte)(55 + flashAlpha * 110));
+            canvas.DrawRect(x - 7f, top, 14f, bottom - top, res.StrikeGlowPaint);
+            res.StrikeLinePaint.Color = strikeColor;
+            canvas.DrawLine(x, top - 4f, x, bottom + 4f, res.StrikeLinePaint);
+        }
+
+        private void DrawFeedback(SKCanvas canvas, float w, float sectionBarH)
+        {
             if (isWaiting)
             {
                 res.FeedbackPaint.Color = new SKColor(0xFB, 0xBF, 0x24);
@@ -345,16 +458,9 @@ public sealed class HighwayControl : Control
                 canvas.DrawText(feedbackText, w * 0.52f, sectionBarH - 7f, SKTextAlign.Center, res.FeedbackFont, res.FeedbackPaint);
             }
 
-            // 8. Input level meter along the far left
-            DrawInputMeter(canvas, highwayTop, highwayH);
-
-            // 9. Bottom Mini-Fretboard showing upcoming fingering
-            DrawMiniFretboard(canvas, 16f, highwayBottom + 10f, w - 32f, fretboardH - 6f, stringCount, nextUpcoming);
-
-            canvas.Restore();
         }
 
-        private void DrawSectionBanner(SKCanvas canvas, float w, float barH, float strikeX, float pps)
+        private void DrawSectionBanner(SKCanvas canvas, float w, float barH, float strikeX, float pps, double timeOrigin)
         {
             canvas.DrawRect(0, 0, w, barH, res.HeaderBgPaint);
             if (song is null)
@@ -364,8 +470,8 @@ public sealed class HighwayControl : Control
 
             foreach (var sec in song.Sections)
             {
-                float x0 = strikeX + (float)((sec.StartSec - currentTimeSec) * pps);
-                float x1 = strikeX + (float)((sec.EndSec - currentTimeSec) * pps);
+                float x0 = strikeX + (float)((sec.StartSec - timeOrigin) * pps);
+                float x1 = strikeX + (float)((sec.EndSec - timeOrigin) * pps);
                 if (x1 < 0 || x0 > w)
                 {
                     continue;
@@ -380,19 +486,20 @@ public sealed class HighwayControl : Control
             }
         }
 
-        private void DrawBeatGrid(SKCanvas canvas, float top, float bottom, float strikeX, float pps, float w)
+        private void DrawBeatGrid(SKCanvas canvas, float top, float bottom, float strikeX, float pps, float w,
+            double start, double end, bool showLeadIn)
         {
             double bpm = song?.TempoMap.Count > 0 ? song.TempoMap[0].Bpm : 120.0;
             int beatsPerBar = song?.TempoMap.Count > 0 ? song.TempoMap[0].Numerator : 4;
             double beatSec = 60.0 / Math.Clamp(bpm, 30.0, 300.0);
 
-            int firstBeat = Math.Max(0, (int)Math.Floor((currentTimeSec - 0.5) / beatSec));
-            int lastBeat = (int)Math.Ceiling((currentTimeSec + lookAheadSec) / beatSec);
+            int firstBeat = Math.Max(0, (int)Math.Floor((start - (showLeadIn ? 0.5 : 0)) / beatSec));
+            int lastBeat = (int)Math.Ceiling(end / beatSec);
 
             for (int b = firstBeat; b <= lastBeat; b++)
             {
-                float x = strikeX + (float)((b * beatSec - currentTimeSec) * pps);
-                if (x < strikeX - 40f || x > w)
+                float x = strikeX + (float)((b * beatSec - start) * pps);
+                if (x < strikeX - (showLeadIn ? 40f : 0f) || x > w)
                 {
                     continue;
                 }
@@ -413,14 +520,17 @@ public sealed class HighwayControl : Control
             float highwayTop,
             float laneSpacing,
             float strikeX,
-            float pps)
+            float pps,
+            bool compact = false,
+            bool drawHead = true)
         {
             float x = strikeX + (float)(dt * pps);
-            float pillW = 36f;
-            float pillH = Math.Clamp(laneSpacing * 0.68f, 20f, 32f);
+            float pillW = compact ? 23f : 36f;
+            float pillH = compact ? Math.Clamp(laneSpacing * 0.9f, 9f, 19f) : Math.Clamp(laneSpacing * 0.68f, 20f, 32f);
+            var fretFont = compact ? res.CompactFont : res.FretFont;
 
             // Chord bounding box
-            if (ev.IsChord && ev.Notes.Length >= 2)
+            if (drawHead && ev.IsChord && ev.Notes.Length >= 2)
             {
                 float minY = float.MaxValue;
                 float maxY = float.MinValue;
@@ -441,7 +551,7 @@ public sealed class HighwayControl : Control
                 canvas.DrawRoundRect(boxRect, 8f, 8f, res.ChordBoxFill);
                 canvas.DrawRoundRect(boxRect, 8f, 8f, res.ChordBoxStroke);
 
-                if (!string.IsNullOrEmpty(ev.ChordName))
+                if (!string.IsNullOrEmpty(ev.ChordName) && (!compact || laneSpacing >= 14f))
                 {
                     res.LabelPaint.Color = new SKColor(0x7D, 0xD3, 0xFC);
                     canvas.DrawText(ev.ChordName, x, boxRect.Top - 5f, SKTextAlign.Center, res.SmallBoldFont, res.LabelPaint);
@@ -468,9 +578,16 @@ public sealed class HighwayControl : Control
                     if (tailLen > 6f)
                     {
                         res.SustainPaint.Color = fillCol.WithAlpha(115);
-                        canvas.DrawRoundRect(new SKRect(x + pillW * 0.25f, y - 5f, x + pillW * 0.25f + tailLen, y + 5f), 4f, 4f, res.SustainPaint);
+                        float radius = compact ? 2f : 5f;
+                        float left = x + pillW * 0.25f;
+                        if (!drawHead) left = Math.Max(left, strikeX);
+                        float right = x + pillW * 0.25f + tailLen;
+                        if (right > left)
+                            canvas.DrawRoundRect(new SKRect(left, y - radius, right, y + radius), radius, radius, res.SustainPaint);
                     }
                 }
+
+                if (!drawHead) continue;
 
                 // Note pill
                 var pillRect = new SKRect(x - pillW * 0.5f, y - pillH * 0.5f, x + pillW * 0.5f, y + pillH * 0.5f);
@@ -492,14 +609,16 @@ public sealed class HighwayControl : Control
 
                 // Fret number or 'X' for dead/muted notes
                 res.FretTextPaint.Color = note.IsDeadNote && grade is null ? baseCol : SKColors.White;
-                canvas.DrawText(note.IsDeadNote ? "X" : note.Fret.ToString(), x, y + 5.5f, SKTextAlign.Center, res.FretFont, res.FretTextPaint);
+                canvas.DrawText(note.IsDeadNote ? "X" : note.Fret.ToString(), x, y + (compact ? 3.5f : 5.5f),
+                    SKTextAlign.Center, fretFont, res.FretTextPaint);
 
                 // Technique indicator badge
                 string? techBadge = FormatTechniqueBadge(note);
                 if (techBadge is not null)
                 {
                     res.LabelPaint.Color = new SKColor(0xFD, 0xE0, 0x47);
-                    canvas.DrawText(techBadge, x + pillW * 0.5f + 4f, y - pillH * 0.25f, SKTextAlign.Left, res.TinyFont, res.LabelPaint);
+                    canvas.DrawText(techBadge, x + pillW * 0.5f + 4f, y - pillH * 0.25f, SKTextAlign.Left,
+                        compact ? res.CompactFont : res.TinyFont, res.LabelPaint);
                 }
             }
         }
@@ -639,6 +758,7 @@ public sealed class HighwayControl : Control
         public SKPaint InlayPaint { get; } = new() { Color = new SKColor(0x64, 0x74, 0x8B), Style = SKPaintStyle.Fill, IsAntialias = true };
 
         public SKFont FretFont { get; } = new(SKTypeface.FromFamilyName("Inter", SKFontStyle.Bold), 16f);
+        public SKFont CompactFont { get; } = new(SKTypeface.FromFamilyName("Inter", SKFontStyle.Bold), 10f);
         public SKFont SmallBoldFont { get; } = new(SKTypeface.FromFamilyName("Inter", SKFontStyle.Bold), 13f);
         public SKFont TinyFont { get; } = new(SKTypeface.FromFamilyName("Inter", SKFontStyle.Bold), 11f);
         public SKFont FeedbackFont { get; } = new(SKTypeface.FromFamilyName("Inter", SKFontStyle.Bold), 20f);

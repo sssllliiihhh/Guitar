@@ -29,20 +29,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly SettingsService _settingsService;
     private readonly LibraryRepository _library;
     private readonly AppSettings _settings;
+    private readonly Func<AudioBackendType, IAudioBackend> _createLiveMonitorBackend;
 
     private IAudioBackend? _activeBackend;
     private GameSession? _session;
     private CancellationTokenSource? _sessionUiCts;
+    private string? _sessionSongId;
 
     // Live tuner / jam rig / audio test resources
     private IAudioBackend? _liveMonitorBackend;
     private IDisposable? _asioPanelHandle;
-    private SpscRingBuffer? _tunerRing;
-    private TunerEngine? _tunerEngine;
     private GuitarAmpEngine? _liveAmpEngine;
     private GuidedTunerController _guidedTuner = new(Tuning.EStandard);
     private CancellationTokenSource? _tunerCts;
     private bool _suppressToneSync;
+    private GuitarTonePreset? _songStudioTone;
 
     // Video calibration state
     private DateTime _lastFlashUtc;
@@ -53,20 +54,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly SongPreviewPlayer _previewPlayer = new(48000);
     private DispatcherTimer? _previewTimer;
     private bool _updatingPreviewSlider;
+    private bool _resumePreviewAfterScrub;
 
     public MainWindowViewModel() : this(null, null)
     {
     }
 
-    public MainWindowViewModel(string? customDataDir, string? customChartsDir = null)
+    public MainWindowViewModel(string? customDataDir, string? customChartsDir = null,
+        Func<AudioBackendType, IAudioBackend>? createLiveMonitorBackend = null)
     {
+        _createLiveMonitorBackend = createLiveMonitorBackend ?? AudioBackendFactory.Create;
         if (Avalonia.Controls.Design.IsDesignMode)
         {
             _settingsService = new SettingsService(Path.GetTempPath());
             _settings = new AppSettings();
             _library = new LibraryRepository(Path.Combine(Path.GetTempPath(), "fretrun_design_preview.db"));
-            Songs.Add(new LibrarySongEntry("1", "Ode to Joy", "Ludwig van Beethoven", "", "alphaTex", "E Standard", 32, 4800, 96.5, 5));
-            Songs.Add(new LibrarySongEntry("2", "Drop D Power Riff", "FretRun Exercises", "", "alphaTex", "Drop D", 24, 3900, 94.0, 4));
+            Songs.Add(new LibrarySongEntry("1", "Ode to Joy", "Ludwig van Beethoven", "", "alphaTex", "E Standard", 32, 9650, 96.5, 5, true));
+            Songs.Add(new LibrarySongEntry("2", "Drop D Power Riff", "FretRun Exercises", "", "alphaTex", "Drop D", 24, 9400, 94.0, 4, true));
             SelectedSong = Songs[0];
             ApplyTonePresetToControls(TonePresetLibrary.CleanSparkle);
             ConfigureGuidedTuner(Tuning.DropD, "Drop D Power Riff");
@@ -95,6 +99,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool IsPlayVisible => ActiveScreen == "Play";
     public bool IsResultsVisible => ActiveScreen == "Results";
     public bool IsToneStudioVisible => ActiveScreen == "ToneStudio";
+    public bool IsFreePlayVisible => ActiveScreen == "FreePlay";
+    public bool IsStudioVisible => IsToneStudioVisible || IsFreePlayVisible;
     public bool IsTunerVisible => ActiveScreen == "Tuner";
     public bool IsCalibrationVisible => ActiveScreen == "Calibration";
     public bool IsSettingsVisible => ActiveScreen == "Settings";
@@ -106,6 +112,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowPlayNavigation));
         OnPropertyChanged(nameof(IsResultsVisible));
         OnPropertyChanged(nameof(IsToneStudioVisible));
+        OnPropertyChanged(nameof(IsFreePlayVisible));
+        OnPropertyChanged(nameof(IsStudioVisible));
         OnPropertyChanged(nameof(IsTunerVisible));
         OnPropertyChanged(nameof(IsCalibrationVisible));
         OnPropertyChanged(nameof(IsSettingsVisible));
@@ -116,6 +124,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // --- Library ---
     public ObservableCollection<LibrarySongEntry> Songs { get; } = [];
     public ObservableCollection<TrackSummary> SelectedSongTracks { get; } = [];
+    public ObservableCollection<BackingTrackOption> BackingTracks { get; } = [];
+    private readonly List<BackingTrackOption> _songTrackOptions = [];
+    public bool HasBackingTracks => BackingTracks.Count > 0;
 
     [ObservableProperty] private string _searchQuery = string.Empty;
     [ObservableProperty] private int _librarySortIndex;
@@ -130,6 +141,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnSelectedTrackChanged(TrackSummary? value)
     {
         if (IsPreviewPlaying) StopSongPreview();
+        UpdateBackingTracks();
+    }
+
+    private void UpdateBackingTracks()
+    {
+        BackingTracks.Clear();
+        foreach (var track in _songTrackOptions)
+        {
+            if (SelectedTrack is { } main && track.Index != main.Index)
+                BackingTracks.Add(track);
+        }
+        OnPropertyChanged(nameof(HasBackingTracks));
+    }
+
+    private void SetBackingTrackMuted(int trackIndex, bool muted)
+    {
+        _previewPlayer.SetBackingTrackMuted(trackIndex, muted);
+        _session?.SetBackingTrackMuted(trackIndex, muted);
     }
 
     [ObservableProperty] private TrackSummary? _selectedTrack;
@@ -161,7 +190,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToneStudioSongHeader = "Свободная игра";
         SelectedSongTuningSummary = "—";
         SelectedSongPresetSummary = "—";
+        _songTrackOptions.Clear();
         SelectedSongTracks.Clear();
+        SelectedTrack = null;
+        UpdateBackingTracks();
         _selectedSongPreview = null;
 
         if (value is null || !File.Exists(value.SourcePath))
@@ -175,6 +207,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             foreach (var t in info.Tracks)
             {
                 SelectedSongTracks.Add(t);
+                _songTrackOptions.Add(new BackingTrackOption(t.Index, t.Name, SetBackingTrackMuted));
             }
 
             SelectedTrack = SelectedSongTracks.FirstOrDefault(t => !t.IsPercussion && t.IsStringed)
@@ -184,7 +217,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _selectedSongPreview = song;
 
             var preset = _library.GetPresetForSong(value.Id, song.RecommendedPresetId);
-            ApplyTonePresetToControls(preset);
+            if (IsFreePlayVisible)
+                _songStudioTone = preset;
+            else
+                ApplyTonePresetToControls(preset);
             SelectedSongPresetSummary = preset.Name;
 
             string notesStr = string.Join(" ", song.Tuning.OpenStringMidi.Select(m => MusicTheory.MidiToNoteName(m + song.Tuning.Capo)));
@@ -211,7 +247,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private float _guitarMonitorVolume = 0.85f;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(JamButtonText))]
     private bool _isLiveJamRunning;
-    public string JamButtonText => IsLiveJamRunning ? "Завершить джем" : "Живой джем";
+    public string JamButtonText => IsLiveJamRunning ? "Выключить вход" : "Включить вход";
     [ObservableProperty] private string _toneStudioSongHeader = "Пресет гитары";
 
     [ObservableProperty] private AmpModel _selectedAmp = AmpModel.CleanTwin;
@@ -253,6 +289,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isPreviewPlaying;
     [ObservableProperty] private bool _isPreviewPaused;
     [ObservableProperty] private bool _previewLoopEnabled = true;
+    [ObservableProperty] private bool _isPreviewScrubbing;
     [ObservableProperty] private double _previewPositionSec;
     [ObservableProperty] private double _previewDurationSec = 1.0;
     [ObservableProperty] private string _previewTimeText = "0:00 / 0:00";
@@ -265,10 +302,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnPreviewPositionSecChanged(double value)
     {
-        if (!_updatingPreviewSlider && _previewPlayer.IsPlaying)
-        {
+        PreviewTimeText = $"{FormatMinSec(value)} / {FormatMinSec(PreviewDurationSec)}";
+        if (!_updatingPreviewSlider && !IsPreviewScrubbing && _previewPlayer.IsPlaying)
             _previewPlayer.Seek(value);
+    }
+
+    partial void OnIsPreviewScrubbingChanged(bool value)
+    {
+        if (value)
+        {
+            _resumePreviewAfterScrub = _previewPlayer.IsPlaying && !_previewPlayer.IsPaused;
+            if (_resumePreviewAfterScrub) _previewPlayer.TogglePause();
+            return;
         }
+
+        if (_previewPlayer.IsPlaying)
+        {
+            _previewPlayer.Seek(PreviewPositionSec);
+            if (_resumePreviewAfterScrub) _previewPlayer.Play();
+        }
+        _resumePreviewAfterScrub = false;
     }
 
     partial void OnSelectedFactoryPresetChanged(GuitarTonePreset value)
@@ -334,7 +387,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             SelectedCabinet = p.Cabinet;
             CustomIrPath = p.CustomIrPath ?? string.Empty;
             ToneOutputGain = p.OutputGain;
-            SelectedSongPresetSummary = p.Name;
+            if (!IsFreePlayVisible) SelectedSongPresetSummary = p.Name;
             ToneStudioSongHeader = SelectedSong?.Title ?? "Свободная игра";
         }
         finally
@@ -351,7 +404,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var preset = BuildCurrentTonePreset();
-        SelectedSongPresetSummary = preset.Name;
+        if (!IsFreePlayVisible) SelectedSongPresetSummary = preset.Name;
         _session?.SetTonePreset(preset);
         _liveAmpEngine?.SetPreset(preset);
         _previewPlayer.SetPreset(preset);
@@ -372,6 +425,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void ToggleSongPreview()
     {
+        if (IsPreviewScrubbing) return;
+
         if (IsPreviewPlaying)
         {
             _previewPlayer.TogglePause();
@@ -408,9 +463,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 soundFontPath: string.IsNullOrWhiteSpace(SoundFontPath) ? null : SoundFontPath,
                 enableBacking: BackingEnabled,
                 backingVolume: BackingVolume);
+            foreach (var track in BackingTracks)
+                _previewPlayer.SetBackingTrackMuted(track.Index, !track.IsAudible);
             _previewPlayer.Play();
 
             PreviewDurationSec = Math.Max(1.0, _previewPlayer.DurationSec);
+            PreviewTimeText = $"0:00 / {FormatMinSec(PreviewDurationSec)}";
             IsPreviewPlaying = true;
             IsPreviewPaused = false;
             PreviewButtonText = "Пауза";
@@ -429,9 +487,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _updatingPreviewSlider = true;
                 try
                 {
-                    PreviewPositionSec = _previewPlayer.PositionSec;
+                    if (!IsPreviewScrubbing)
+                        PreviewPositionSec = _previewPlayer.PositionSec;
                     PreviewVuLevel = Math.Clamp(_previewPlayer.OutputLevel * 100.0, 0.0, 100.0);
-                    PreviewTimeText = $"{FormatMinSec(_previewPlayer.PositionSec)} / {FormatMinSec(_previewPlayer.DurationSec)}";
                 }
                 finally
                 {
@@ -454,6 +512,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _previewTimer?.Stop();
         _previewTimer = null;
         _previewPlayer.Stop();
+        IsPreviewScrubbing = false;
         IsPreviewPlaying = false;
         IsPreviewPaused = false;
         PreviewVuLevel = 0.0;
@@ -515,7 +574,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         else
         {
-            StartLiveMonitor(enableGuitarOutput: true);
+            StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled, isJam: true);
+            if (IsLiveJamRunning) StatusMessage = "Вход гитары активен. Пресеты и педали меняют звук сразу.";
         }
     }
 
@@ -523,12 +583,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _playingTitle = "—";
     [ObservableProperty] private string _playingArtist = "";
     [ObservableProperty] private string _playingModeLabel = "";
-    [ObservableProperty] private int _liveScore;
     [ObservableProperty] private int _liveCombo;
-    [ObservableProperty] private int _liveMultiplier = 1;
+    [ObservableProperty] private int _liveMisses;
     [ObservableProperty] private double _liveAccuracy = 100.0;
     [ObservableProperty] private double _playbackSpeed = 1.0;
+    [ObservableProperty] private int _highwayRowCount = 1;
+    public IReadOnlyList<int> HighwayRowOptions { get; } = [1, 2, 3];
     [ObservableProperty] private bool _isPaused;
+    [ObservableProperty] private bool _isGameScrubbing;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(PausedSeekTimeText))]
+    private double _pausedSeekSeconds;
+    [ObservableProperty] private double _pausedSeekStartSec;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(PausedSeekTimeText))]
+    private double _pausedSeekEndSec = 1;
     [ObservableProperty] private bool _isInputMuted;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowPlayNavigation))]
     private bool _isSessionActive;
@@ -540,10 +607,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public ObservableCollection<Section> CurrentSongSections { get; } = [];
 
     public string PauseButtonText => IsPaused ? "Продолжить" : "Пауза";
+    public string PausedSeekTimeText => $"{FormatMinSec(PausedSeekSeconds)} / {FormatMinSec(PausedSeekEndSec)}";
     public string InputMuteButtonText => IsInputMuted ? "Включить вход" : "Заглушить вход";
     public string LoopButtonText => RiffRepeaterEnabled ? "Снять повтор" : "Повтор";
 
     private bool _suppressSectionSeek;
+    private bool _syncingPausedSeek;
 
     public Song? CurrentSong { get; private set; }
     public GameSession? ActiveSession => _session;
@@ -557,6 +626,37 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnPlaybackSpeedChanged(double value) => _session?.SetSpeed(value);
     partial void OnIsPausedChanged(bool value) => OnPropertyChanged(nameof(PauseButtonText));
     partial void OnRiffRepeaterEnabledChanged(bool value) => OnPropertyChanged(nameof(LoopButtonText));
+
+    partial void OnPausedSeekSecondsChanged(double value)
+    {
+        if (IsPaused && !IsGameScrubbing && !_syncingPausedSeek && _session is { IsRunning: true } session)
+            SeekGameTo(session, value);
+    }
+
+    partial void OnIsGameScrubbingChanged(bool value)
+    {
+        if (!value && IsPaused && _session is { IsRunning: true } session)
+            SeekGameTo(session, PausedSeekSeconds);
+    }
+
+    private void SeekGameTo(GameSession session, double seconds)
+    {
+        session.SeekToSeconds(seconds);
+        HighwaySeeked?.Invoke(session.Clock.Seconds);
+    }
+
+    private void SyncPausedSeekPosition(GameSession session)
+    {
+        _syncingPausedSeek = true;
+        try
+        {
+            PausedSeekSeconds = Math.Clamp(session.Clock.Seconds, PausedSeekStartSec, PausedSeekEndSec);
+        }
+        finally
+        {
+            _syncingPausedSeek = false;
+        }
+    }
 
     partial void OnSelectedSectionChanged(Section? value)
     {
@@ -572,8 +672,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _session.SeekToSeconds(value.StartSec);
-        HighwaySeeked?.Invoke(value.StartSec);
+        SeekGameTo(_session, value.StartSec);
+        if (IsPaused) SyncPausedSeekPosition(_session);
         StatusMessage = $"Переход к секции: «{value.Name}» ({FormatMinSec(value.StartSec)})";
     }
     partial void OnIsInputMutedChanged(bool value)
@@ -583,11 +683,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
     partial void OnMetronomeEnabledChanged(bool value) => _session?.SetMetronomeAudio(value, MetronomeVolume);
     partial void OnMetronomeVolumeChanged(float value) => _session?.SetMetronomeAudio(MetronomeEnabled, value);
-    partial void OnBackingEnabledChanged(bool value) => _session?.SetBackingAudio(value, BackingVolume);
-    partial void OnBackingVolumeChanged(float value) => _session?.SetBackingAudio(BackingEnabled, value);
+    partial void OnBackingEnabledChanged(bool value) => UpdateBackingAudio();
+    partial void OnBackingVolumeChanged(float value) => UpdateBackingAudio();
+
+    private void UpdateBackingAudio()
+    {
+        _session?.SetBackingAudio(BackingEnabled, BackingVolume);
+        _previewPlayer.SetBackingAudio(BackingEnabled, BackingVolume);
+    }
 
     // --- Results Screen ---
     [ObservableProperty] private SessionResult? _lastResult;
+    [ObservableProperty] private bool _resultIsDemo;
     [ObservableProperty] private string _starsDisplay = "☆☆☆☆☆";
     [ObservableProperty] private string _weakestSectionHint = "";
     public ObservableCollection<MeasureHeatmapItem> MeasureHeatmap { get; } = [];
@@ -607,9 +714,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double _tunerMeterProgress = 50.0; // 0..100 (50 = in tune)
     [ObservableProperty] private double _tunerLockProgress;          // 0..100
     [ObservableProperty] private string _tunerStatusText = "Нажмите «Включить тюнер» и дёрните подсвеченную струну.";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(TunerButtonText))]
-    private bool _isTunerRunning;
-    public string TunerButtonText => IsTunerRunning ? "Выключить тюнер" : "Включить тюнер";
+    [ObservableProperty] private bool _isTunerRunning;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ReferenceButtonText))]
     private bool _isReferenceTonePlaying;
     public string ReferenceButtonText => IsReferenceTonePlaying ? "Стоп эталон" : "Эталон струны";
@@ -826,6 +931,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void Navigate(string screen)
     {
+        if (screen == ActiveScreen && ((IsFreePlayVisible && IsLiveJamRunning) || (IsTunerVisible && IsTunerRunning)))
+            return;
+
+        bool enteringFreePlay = screen == "FreePlay" && !IsFreePlayVisible;
+        bool leavingFreePlay = IsFreePlayVisible && screen != "FreePlay";
         // Keep active gameplay music running when visiting Tone Studio or Audio Settings!
         // Stop gameplay cleanly when leaving to Library, Tuner, Calibration, or Results.
         if (screen is not ("Play" or "ToneStudio" or "Settings"))
@@ -833,7 +943,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StopGameplay(showResults: false);
         }
 
-        if (screen is not ("Tuner" or "ToneStudio" or "Settings"))
+        if (leavingFreePlay || (IsTunerVisible && screen != "Tuner")
+            || screen is not ("Tuner" or "ToneStudio" or "Settings"))
         {
             StopLiveMonitor();
         }
@@ -849,7 +960,38 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StopVideoCalibration();
         }
 
+        if (leavingFreePlay)
+        {
+            _settings.FreePlayTone = BuildCurrentTonePreset();
+            SaveSettingsInternal();
+        }
+        else if (enteringFreePlay)
+        {
+            _songStudioTone = BuildCurrentTonePreset();
+        }
+
         ActiveScreen = screen;
+        if (enteringFreePlay)
+        {
+            ApplyTonePresetToControls(_settings.FreePlayTone ?? TonePresetLibrary.CleanSparkle);
+        }
+        else if (leavingFreePlay && _songStudioTone is { } songTone)
+        {
+            ApplyTonePresetToControls(songTone);
+            PushToneToLiveEngines();
+            _songStudioTone = null;
+        }
+
+        if (IsFreePlayVisible)
+        {
+            StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled, isJam: true);
+            if (IsLiveJamRunning) StatusMessage = "Вход гитары активен.";
+        }
+        else if (IsTunerVisible)
+        {
+            StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled);
+            if (IsTunerRunning) StatusMessage = "Вход активен. Сыграйте целевую струну.";
+        }
     }
 
     // --- Library Commands ---
@@ -862,7 +1004,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             1 => list.OrderBy(s => s.Artist, StringComparer.CurrentCultureIgnoreCase),
             2 => list.OrderBy(s => s.DurationSec),
-            3 => list.OrderByDescending(s => s.BestScore),
+            3 => list.OrderByDescending(s => s.HasRecord).ThenByDescending(s => s.BestAccuracy),
             _ => list
         };
         _refreshingLibrary = true;
@@ -907,6 +1049,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             StatusMessage = $"Ошибка импорта: {ex.Message}";
+        }
+    }
+
+    public void RemoveSong(LibrarySongEntry song)
+    {
+        try
+        {
+            bool removed = _library.RemoveSong(song.Id);
+            RefreshLibrary();
+            if (removed) StatusMessage = $"«{song.Title}» удалена из библиотеки.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Не удалось удалить песню: {ex.Message}";
         }
     }
 
@@ -1059,11 +1215,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             PlayingArtist = $"{song.Artist} • {song.Tuning.Name} • 🎛 {tonePreset.Name}";
             PlayingModeLabel = demoMode ? "ДЕМО (электрогитара)" : $"LIVE ({SelectedAudioBackend})";
             RiffRepeaterEnabled = repeater?.Enabled ?? false;
+            PausedSeekStartSec = repeater is { Enabled: true } ? Math.Clamp(repeater.LoopStartSec, 0, song.DurationSec) : 0;
+            PausedSeekEndSec = repeater is { Enabled: true } ? Math.Clamp(repeater.LoopEndSec, PausedSeekStartSec, song.DurationSec) : song.DurationSec;
             if (repeater is { Enabled: true }) PlaybackSpeed = repeater.InitialSpeed;
             IsPaused = false;
-            LiveScore = 0;
             LiveCombo = 0;
-            LiveMultiplier = 1;
+            LiveMisses = 0;
             LiveAccuracy = 100.0;
             RepeaterLoops = 0;
 
@@ -1117,6 +1274,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             _activeBackend = backend;
             _session = new GameSession(song, sessionCfg, backend);
+            _sessionSongId = SelectedSong.Id;
+            foreach (var track in BackingTracks)
+                _session.SetBackingTrackMuted(track.Index, !track.IsAudible);
             _session.SetInputMuted(IsInputMuted);
             IsSessionActive = true;
 
@@ -1127,7 +1287,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             SessionStarted?.Invoke(_session);
 
             _sessionUiCts = new CancellationTokenSource();
-            _ = PumpSessionEventsAsync(_session, _sessionUiCts.Token, SelectedSong.Id, demoMode ? "Demo" : "Guitar");
+            _ = PumpSessionEventsAsync(_session, _sessionUiCts.Token, _sessionSongId);
             StatusMessage = $"Игра: {song.Title} | Тон: {tonePreset.Name}";
         }
         catch (Exception ex)
@@ -1137,7 +1297,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task PumpSessionEventsAsync(GameSession session, CancellationToken token, string songId, string mode)
+    private async Task PumpSessionEventsAsync(GameSession session, CancellationToken token, string songId)
     {
         try
         {
@@ -1147,14 +1307,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        LiveScore = session.Judge.Score;
+                        if (!ReferenceEquals(_session, session)) return;
                         LiveCombo = ev.Combo;
-                        LiveMultiplier = ev.Multiplier;
-                        var snap = session.Judge.BuildResultSnapshot();
-                        LiveAccuracy = snap.AccuracyPercent;
+                        LiveMisses = session.Judge.FailedCount;
+                        LiveAccuracy = session.Judge.AccuracyPercent;
                         RepeaterLoops = session.RepeaterLoopsCompleted;
                         PlaybackSpeed = session.CurrentSpeed;
-                        if (!PlayingModeLabel.StartsWith("ДЕМО", StringComparison.Ordinal)
+                        if (!session.IsDemo
                             && session.Judge.DetectedPlayerTuning is { } detTuning
                             && !detTuning.OpenStringMidi.SequenceEqual(session.Song.Tuning.OpenStringMidi))
                         {
@@ -1169,7 +1328,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             if (!token.IsCancellationRequested && !session.IsRunning)
             {
-                Dispatcher.UIThread.Post(() => FinishAndShowResults(songId, mode));
+                Dispatcher.UIThread.Post(() => FinishAndShowResults(session, songId));
             }
         }
         catch (OperationCanceledException)
@@ -1180,13 +1339,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void TogglePause()
     {
-        if (_session is null)
+        if (_session is not { IsRunning: true } session || IsGameScrubbing)
         {
             return;
         }
 
-        IsPaused = !IsPaused;
-        _session.SetPaused(IsPaused);
+        bool paused = !IsPaused;
+        session.SetPaused(paused);
+        if (paused) SyncPausedSeekPosition(session);
+        IsPaused = paused;
     }
 
     [RelayCommand]
@@ -1199,7 +1360,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void RestartSong()
     {
-        bool wasDemo = PlayingModeLabel.StartsWith("ДЕМО", StringComparison.Ordinal);
+        bool wasDemo = _session?.IsDemo ?? false;
         RiffRepeaterConfig? rr = RiffRepeaterEnabled && SelectedSection is not null
             ? new RiffRepeaterConfig(true, SelectedSection.StartSec, SelectedSection.EndSec, PlaybackSpeed)
             : null;
@@ -1221,10 +1382,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void FinishSessionNow()
     {
-        if (SelectedSong is not null)
+        if (_session is { } session && _sessionSongId is { } songId)
         {
-            bool wasDemo = PlayingModeLabel.StartsWith("ДЕМО", StringComparison.Ordinal);
-            FinishAndShowResults(SelectedSong.Id, wasDemo ? "Demo" : "Guitar");
+            FinishAndShowResults(session, songId);
         }
         else
         {
@@ -1233,17 +1393,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void FinishAndShowResults(string songId, string mode)
+    private void FinishAndShowResults(GameSession session, string songId)
     {
+        if (!ReferenceEquals(_session, session)) return;
         var result = StopGameplay(showResults: true);
         if (result is null)
         {
             return;
         }
 
-        _library.RecordResult(songId, result, mode);
-        RefreshLibrary();
-        PopulateResultsScreen(result);
+        if (!session.IsDemo)
+        {
+            _library.RecordResult(songId, result, "Guitar");
+            RefreshLibrary();
+        }
+        PopulateResultsScreen(result, session.IsDemo);
         ActiveScreen = "Results";
     }
 
@@ -1252,6 +1416,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _sessionUiCts?.Cancel();
         _sessionUiCts?.Dispose();
         _sessionUiCts = null;
+        _sessionSongId = null;
 
         SessionResult? result = null;
         if (_session is not null)
@@ -1265,13 +1430,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _activeBackend = null;
         IsSessionActive = false;
         IsPaused = false;
+        IsGameScrubbing = false;
         SessionStopped?.Invoke();
         return showResults ? result : null;
     }
 
-    public void PopulateResultsScreen(SessionResult result)
+    public void PopulateResultsScreen(SessionResult result, bool isDemo = false)
     {
         LastResult = result;
+        ResultIsDemo = isDemo;
         StarsDisplay = new string('★', Math.Clamp(result.Stars, 0, 5)) + new string('☆', 5 - Math.Clamp(result.Stars, 0, 5));
 
         MeasureHeatmap.Clear();
@@ -1313,24 +1480,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             MaxSpeed: 1.0,
             AccuracyToAdvancePct: 90.0);
 
-        bool wasDemo = PlayingModeLabel.StartsWith("ДЕМО", StringComparison.Ordinal);
-        StartSong(wasDemo, rr);
+        StartSong(ResultIsDemo, rr);
     }
 
     // --- Guided Tuner & Live Jam Amp Monitor ---
-    [RelayCommand]
-    public void ToggleTuner()
-    {
-        if (IsTunerRunning)
-        {
-            StopLiveMonitor();
-        }
-        else
-        {
-            StartLiveMonitor(enableGuitarOutput: GuitarMonitoringEnabled);
-        }
-    }
-
     [RelayCommand]
     public void SelectGuidedString(int stringIndex)
     {
@@ -1377,17 +1530,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _liveAmpEngine?.SetReferenceTone(IsReferenceTonePlaying ? (float)_guidedTuner.ActiveTargetHz : 0f, 0.22f);
     }
 
-    private void StartLiveMonitor(bool enableGuitarOutput)
+    private void StartLiveMonitor(bool enableGuitarOutput, bool isJam = false)
     {
         StopLiveMonitor();
         CloseAsioControlPanelHandle();
         try
         {
             SaveSettingsInternal();
-            _liveMonitorBackend = AudioBackendFactory.Create(SelectedAudioBackend);
-            _tunerRing = new SpscRingBuffer(65536);
+            _liveMonitorBackend = _createLiveMonitorBackend(SelectedAudioBackend);
+            var inputRing = isJam ? null : new SpscRingBuffer(65536);
 
-            var proc = new LiveMonitorProcessor(_tunerRing);
+            var proc = new LiveMonitorProcessor(inputRing);
             _liveMonitorBackend.Start(_settings.ToAudioConfig(), proc);
 
             int actualSampleRate = _liveMonitorBackend.SampleRate > 0
@@ -1401,29 +1554,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _liveAmpEngine.SetPreset(BuildCurrentTonePreset());
             proc.SetAmp(_liveAmpEngine);
 
-            _tunerEngine = new TunerEngine(actualSampleRate, 4096);
+            var tuner = isJam ? null : new TunerEngine(actualSampleRate, 4096);
             _tunerCts = new CancellationTokenSource();
-            IsTunerRunning = true;
-            IsLiveJamRunning = enableGuitarOutput;
+            IsTunerRunning = !isJam;
+            IsLiveJamRunning = isJam;
 
             var token = _tunerCts.Token;
             _ = Task.Run(async () =>
             {
                 float[] chunk = new float[512];
                 var lastTick = DateTime.UtcNow;
-                while (!token.IsCancellationRequested && _tunerRing is not null && _tunerEngine is not null)
+                while (!token.IsCancellationRequested)
                 {
                     int totalRead = 0;
                     int read;
-                    while ((read = _tunerRing.Read(chunk)) > 0)
+                    while (inputRing is not null && (read = inputRing.Read(chunk)) > 0)
                     {
-                        _tunerEngine.PushSamples(chunk.AsSpan(0, read));
+                        tuner!.PushSamples(chunk.AsSpan(0, read));
                         totalRead += read;
                     }
 
-                    if (totalRead > 0)
+                    if (isJam || totalRead > 0)
                     {
-                        var r = _tunerEngine.Analyze();
+                        var r = tuner?.Analyze();
                         float peak = proc.ConsumePeak();
                         var now = DateTime.UtcNow;
                         double dt = Math.Clamp((now - lastTick).TotalSeconds, 0.005, 0.15);
@@ -1433,8 +1586,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         {
                             if (token.IsCancellationRequested) return;
                             TestInputLevel = Math.Clamp(peak * 100.0, 0.0, 100.0);
-                            var snap = _guidedTuner.Update(r, dt);
-                            ApplyGuidedTunerSnapshot(snap);
+                            if (r is { } reading)
+                                ApplyGuidedTunerSnapshot(_guidedTuner.Update(reading, dt));
                         });
                     }
 
@@ -1464,8 +1617,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _liveMonitorBackend?.Stop();
         _liveMonitorBackend?.Dispose();
         _liveMonitorBackend = null;
-        _tunerRing = null;
-        _tunerEngine = null;
         _liveAmpEngine = null;
     }
 
@@ -1682,6 +1833,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (IsFreePlayVisible)
+        {
+            _settings.FreePlayTone = BuildCurrentTonePreset();
+            SaveSettingsInternal();
+        }
         StopSongPreview();
         _previewPlayer.Dispose();
         StopGameplay(showResults: false);
@@ -1691,7 +1847,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     // RT-SAFE processor for live Tuner & Tone Studio monitoring (guitar -> speakers + raw DI -> tuner ring)
-    private sealed class LiveMonitorProcessor(SpscRingBuffer ring) : IAudioProcessor
+    private sealed class LiveMonitorProcessor(SpscRingBuffer? ring) : IAudioProcessor
     {
         private volatile GuitarAmpEngine? _amp;
         private float _peak;
@@ -1701,7 +1857,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
         {
-            ring.Write(input);
+            ring?.Write(input);
             output.Clear();
             _amp?.ProcessAndMixStereo(input, output);
 

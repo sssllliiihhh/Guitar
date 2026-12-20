@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using Avalonia;
+using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.VisualTree;
@@ -14,6 +15,7 @@ using FretRun.App.Views;
 using FretRun.Core;
 using FretRun.Import;
 using FretRun.TestKit;
+using SkiaSharp;
 using Xunit;
 
 [assembly: AvaloniaTestApplication(typeof(FretRun.App.Tests.TestAppBuilder))]
@@ -34,6 +36,374 @@ public static class TestAppBuilder
 
 public sealed class AppHeadlessTests
 {
+    [AvaloniaFact]
+    public void Library_RemoveButtonDeletesTheEntryAndKeepsTheTabFile()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("FretRunRemoveSong_").FullName;
+        try
+        {
+            string charts = Directory.CreateDirectory(Path.Combine(tempDir, "charts")).FullName;
+            string path = Path.Combine(charts, "lesson.alphatex");
+            File.WriteAllText(path, AlphaTexFixtures.OpenStringsWarmup);
+            string dbPath = Path.Combine(tempDir, "fretrun.db");
+            using var vm = new MainWindowViewModel(tempDir, charts);
+            var selected = Assert.Single(vm.Songs);
+            var repository = new LibraryRepository(dbPath);
+            repository.RecordResult(selected.Id, new SessionResult(10000, 4, 100, 5, 4, 0, 0, 0, 0, 0, [], [], null), "Guitar");
+            repository.SavePresetForSong(selected.Id, TonePresetLibrary.ModernMetal, saveCustomParameters: false);
+
+            var win = new MainWindow { DataContext = vm };
+            win.Show();
+            try
+            {
+                var button = win.FindControl<Button>("RemoveSongButton")!;
+                var confirmation = Assert.IsType<Flyout>(button.Flyout);
+                confirmation.ShowAt(button);
+                Assert.Single(vm.Songs);
+                var content = Assert.IsType<StackPanel>(confirmation.Content);
+                var confirm = Assert.Single(content.Children.OfType<Button>());
+                confirm.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+                Assert.Empty(vm.Songs);
+                Assert.Null(vm.SelectedSong);
+                Assert.True(File.Exists(path));
+                Assert.Empty(repository.GetTopScores(selected.Id));
+                Assert.Equal(TonePresetLibrary.CleanSparkle.Id,
+                    repository.GetPresetForSong(selected.Id, TonePresetLibrary.CleanSparkle.Id).Id);
+                repository.SeedBuiltinCharts(charts);
+                Assert.Empty(repository.GetAllSongs());
+
+                vm.ImportTabFile(path);
+                var restored = Assert.Single(vm.Songs);
+                Assert.False(restored.HasRecord);
+            }
+            finally
+            {
+                win.Close();
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public void HighwayRows_ShowFutureNotesBelowAndAdvanceTheCurrentRow()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("FretRunHighwayRows_").FullName;
+        try
+        {
+            using var vm = new MainWindowViewModel(tempDir, Path.Combine(tempDir, "charts"));
+            var win = new MainWindow { DataContext = vm, Width = 1060, Height = 660 };
+            vm.ActiveScreen = "Play";
+            win.Show();
+            try
+            {
+                var picker = win.FindControl<ComboBox>("HighwayRowPicker")!;
+                picker.SelectedItem = 3;
+                win.UpdateLayout();
+                Assert.Equal(3, win.Highway.RowCount);
+                Assert.InRange(picker.TranslatePoint(new Point(picker.Bounds.Width, 0), win)!.Value.X, 0, win.Width);
+
+                var notes = new[] { 0.5, 3.5, 6.5 }.Select((time, index) =>
+                    new ChartEvent(index, time, 0.1, [new ChartNote(time, 0.1, index, 3, 43 + index, [])], null, index, 0)).ToArray();
+                win.Highway.LoadSong(new Song
+                {
+                    Title = "Wrapped chart",
+                    Tuning = Tuning.EStandard,
+                    Events = notes,
+                    TempoMap = [new TempoPoint(0, 120, 4, 4)],
+                    Sections = [],
+                    DurationSec = 9
+                });
+
+                int RowForNote(SKBitmap image, SKColor color)
+                {
+                    var origin = win.Highway.TranslatePoint(new Point(), win)!.Value;
+                    int x0 = (int)origin.X;
+                    int y0 = (int)origin.Y + 30;
+                    int width = (int)win.Highway.Bounds.Width;
+                    int height = (int)win.Highway.Bounds.Height - 30;
+                    for (int y = 0; y < height; y++)
+                        for (int x = 100; x < width; x++)
+                            if (image.GetPixel(x0 + x, y0 + y) == color) return Math.Min(2, 3 * y / height);
+                    return -1;
+                }
+
+                SKBitmap Capture()
+                {
+                    using var frame = win.CaptureRenderedFrame()!;
+                    using var stream = new MemoryStream();
+                    frame.Save(stream, PngBitmapEncoderOptions.Default);
+                    return SKBitmap.Decode(stream.ToArray());
+                }
+
+                var red = new SKColor(0xEF, 0x44, 0x44);
+                var amber = new SKColor(0xF5, 0x9E, 0x0B);
+                var blue = new SKColor(0x3B, 0x82, 0xF6);
+                using (var atStart = Capture())
+                {
+                    Assert.Equal(0, RowForNote(atStart, red));
+                    Assert.Equal(1, RowForNote(atStart, amber));
+                    Assert.Equal(2, RowForNote(atStart, blue));
+                }
+
+                win.Highway.CurrentTimeSec = 3.0;
+                using var next = Capture();
+                Assert.Equal(-1, RowForNote(next, red));
+                Assert.Equal(0, RowForNote(next, amber));
+                Assert.Equal(1, RowForNote(next, blue));
+            }
+            finally
+            {
+                win.Close();
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public void PausedGame_SeeksOnDragReleaseAndStaysPaused()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("FretRunPausedSeek_").FullName;
+        try
+        {
+            using var vm = new MainWindowViewModel(tempDir, Path.Combine(AppContext.BaseDirectory, "charts"))
+            {
+                BackingEnabled = false,
+                MetronomeEnabled = false,
+                GuitarMonitoringEnabled = false
+            };
+            var win = new MainWindow { DataContext = vm };
+            win.Show();
+            try
+            {
+                vm.PlaySelectedDemo();
+                var session = Assert.IsType<FretRun.Engine.GameSession>(vm.ActiveSession);
+                var slider = win.FindControl<SongSeekSlider>("GameSeekSlider")!;
+                Assert.False(slider.IsEffectivelyVisible);
+
+                vm.TogglePause();
+                win.UpdateLayout();
+                Assert.True(slider.IsEffectivelyVisible);
+                Assert.True(session.Clock.IsPaused);
+                double before = session.Clock.Seconds;
+                Point At(double fraction) =>
+                    slider.TranslatePoint(new Point(slider.Bounds.Width * fraction, slider.Bounds.Height / 2), win)!.Value;
+
+                win.MouseDown(At(0.25), MouseButton.Left);
+                Assert.True(vm.IsGameScrubbing);
+                win.MouseMove(At(0.65));
+                Assert.InRange(vm.PausedSeekSeconds / session.Song.DurationSec, 0.60, 0.70);
+                Assert.Equal(before, session.Clock.Seconds);
+                win.MouseUp(At(0.75), MouseButton.Left);
+
+                Assert.False(vm.IsGameScrubbing);
+                Assert.True(session.Clock.IsPaused);
+                Assert.InRange(session.Clock.Seconds / session.Song.DurationSec, 0.70, 0.80);
+                Assert.Equal(vm.PausedSeekSeconds, session.Clock.Seconds, 3);
+
+                vm.TogglePause();
+                Assert.False(session.Clock.IsPaused);
+                Assert.False(slider.IsEffectivelyVisible);
+
+                string songId = vm.SelectedSong!.Id;
+                vm.FinishSessionNow();
+                Assert.True(vm.ResultIsDemo);
+                Assert.Equal(100.0, vm.LastResult!.AccuracyPercent);
+                var repo = new LibraryRepository(Path.Combine(tempDir, "fretrun.db"));
+                Assert.Empty(repo.GetTopScores(songId));
+            }
+            finally
+            {
+                win.Close();
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public void SongSeekSlider_JumpsOnPressAndFollowsThePointerOutsideTheTrack()
+    {
+        var slider = new SongSeekSlider { Minimum = 0, Maximum = 100, Width = 400, Height = 40 };
+        var win = new Window { Width = 480, Height = 130, Content = slider };
+        win.Show();
+        try
+        {
+            win.UpdateLayout();
+            Point At(double x) => slider.TranslatePoint(new Point(x, 20), win)!.Value;
+
+            win.MouseDown(At(100), MouseButton.Left);
+            Assert.True(slider.IsScrubbing);
+            Assert.InRange(slider.Value, 20, 30);
+            win.MouseMove(At(300));
+            Assert.InRange(slider.Value, 70, 80);
+            win.MouseMove(At(420));
+            Assert.Equal(100, slider.Value);
+            win.MouseUp(At(200), MouseButton.Left);
+            Assert.False(slider.IsScrubbing);
+            Assert.InRange(slider.Value, 48, 52);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TrackMixer_UsesSelectedSongAndKeepsMuteWhenChangingMainTrack()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("FretRunMixer_").FullName;
+        try
+        {
+            string path = Path.Combine(tempDir, "duet.alphatex");
+            File.WriteAllText(path, """
+                \title "Duet"
+                .
+                \track "Lead"
+                :4 0.6 0.5 0.4 0.3
+                \track "Rhythm"
+                :4 0.2 0.1 0.2 0.1
+                """);
+            using var vm = new MainWindowViewModel(tempDir, Path.Combine(tempDir, "charts"));
+            vm.ImportTabFile(path);
+            vm.Navigate("ToneStudio");
+            var win = new MainWindow { DataContext = vm };
+            win.Show();
+            try
+            {
+                var button = win.GetVisualDescendants().OfType<Button>()
+                    .Single(b => b.IsEffectivelyVisible && b.Flyout is Flyout { Content: TrackMixerView });
+                var flyout = Assert.IsType<Flyout>(button.Flyout);
+                flyout.ShowAt(button);
+                var mixer = Assert.IsType<TrackMixerView>(flyout.Content);
+                Assert.Same(vm, mixer.DataContext);
+                var backingVolume = Assert.Single(mixer.GetVisualDescendants().OfType<Slider>());
+                backingVolume.SetCurrentValue(Slider.ValueProperty, 0.8);
+                Assert.Equal(0.8f, vm.BackingVolume, 3);
+                var entry = Assert.Single(vm.BackingTracks);
+                Assert.Equal("Rhythm", entry.Name);
+                var checkBox = mixer.GetVisualDescendants().OfType<CheckBox>().Single(b => b.DataContext == entry);
+                checkBox.IsChecked = false;
+                Assert.False(entry.IsAudible);
+                flyout.Hide();
+
+                vm.SelectedTrack = vm.SelectedSongTracks[1];
+                Assert.Equal("Lead", Assert.Single(vm.BackingTracks).Name);
+                vm.SelectedTrack = vm.SelectedSongTracks[0];
+                Assert.False(Assert.Single(vm.BackingTracks).IsAudible);
+            }
+            finally
+            {
+                win.Close();
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public void FreePlay_RoutesLiveInputAndKeepsItsRigSeparateFromTheSong()
+    {
+        string dataDir = Directory.CreateTempSubdirectory("FretRunFreePlay_").FullName;
+        string chartsDir = Path.Combine(AppContext.BaseDirectory, "charts");
+        try
+        {
+            using var audio = new LiveInputBackend();
+            using var vm = new MainWindowViewModel(dataDir, chartsDir, _ => audio);
+            var songTone = vm.BuildCurrentTonePreset();
+            var win = new MainWindow { DataContext = vm, Width = 1060, Height = 660 };
+            win.Show();
+            try
+            {
+                vm.Navigate("FreePlay");
+                Assert.True(vm.IsFreePlayVisible);
+                var studio = win.GetVisualDescendants().OfType<ToneStudioView>().Single();
+                Assert.True(studio.IsEffectivelyVisible);
+                Assert.False(studio.FindControl<StackPanel>("SongStudioActions")!.IsEffectivelyVisible);
+                Assert.True(vm.IsLiveJamRunning);
+                Assert.True(audio.IsRunning);
+                vm.Navigate("FreePlay");
+                Assert.Equal(1, audio.StartCount);
+                Assert.False(vm.IsTunerRunning);
+                Assert.False(vm.IsSessionActive);
+
+                var clean = audio.Render();
+                Assert.Contains(clean, sample => Math.Abs(sample) > 0.001f);
+                vm.SelectedFactoryPreset = TonePresetLibrary.BluesCrunch;
+                vm.InstallPedal(PedalOption.Find(PedalModel.Fuzz), 1);
+                var fuzz = audio.Render();
+                Assert.False(clean.SequenceEqual(fuzz));
+                vm.Pedals[1].Toggle();
+                Assert.False(vm.Pedals[1].Enabled);
+                Assert.False(fuzz.SequenceEqual(audio.Render()));
+
+                vm.Navigate("ToneStudio");
+                Assert.False(audio.IsRunning);
+                Assert.Equal(songTone.Id, vm.BuildCurrentTonePreset().Id);
+                Assert.Equal(songTone.GetPedalboard().ToArray(), vm.BuildCurrentTonePreset().GetPedalboard().ToArray());
+                using var reloadedAudio = new LiveInputBackend();
+                using var reloaded = new MainWindowViewModel(dataDir, chartsDir, _ => reloadedAudio);
+                reloaded.Navigate("FreePlay");
+                Assert.Equal(TonePresetLibrary.BluesCrunch, reloaded.SelectedFactoryPreset);
+                Assert.Equal(PedalModel.Fuzz, reloaded.Pedals[1].Settings.Model);
+                Assert.False(reloaded.Pedals[1].Enabled);
+            }
+            finally
+            {
+                win.Close();
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    private sealed class LiveInputBackend : IAudioBackend
+    {
+        private IAudioProcessor? _processor;
+        private long _position;
+        public AudioBackendType BackendType => AudioBackendType.File;
+        public int SampleRate => 44100;
+        public double ReportedLatencyMs => 0;
+        public bool IsRunning => _processor is not null;
+        public int StartCount { get; private set; }
+        public IReadOnlyList<AudioDeviceInfo> ListDevices() => [];
+        public void Start(AudioConfig config, IAudioProcessor processor)
+        {
+            _processor = processor;
+            StartCount++;
+        }
+        public void Stop() => _processor = null;
+        public void Dispose() => Stop();
+
+        public float[] Render()
+        {
+            var input = new float[4096];
+            var output = new float[input.Length * 2];
+            for (int i = 0; i < input.Length; i++)
+                input[i] = 0.2f * MathF.Sin(2 * MathF.PI * 110 * (_position + i) / SampleRate);
+            _processor!.Process(input, output, _position);
+            _position += input.Length;
+            return output;
+        }
+    }
+
     [AvaloniaFact]
     public void ToneStudio_RealControlsChangeSoundAndRecallBypassedModels()
     {
@@ -73,9 +443,19 @@ public sealed class AppHeadlessTests
                         .Single(b => b.Command == command && b.Classes.Contains("stomp"));
                     var center = button.TranslatePoint(new Point(32, 42), win)!.Value;
                     Assert.InRange(center.Y, 0, win.Height);
+                    var switchFace = Assert.IsType<StudioHardware>(button.Content);
+                    var transition = Assert.IsType<DoubleTransition>(Assert.Single(switchFace.Transitions!));
+                    Assert.Equal(StudioHardware.PressDepthProperty, transition.Property);
+                    bool before = switchFace.Active;
                     win.MouseDown(center, MouseButton.Left);
+                    Assert.True(button.IsPressed);
+                    Assert.Equal(1d, switchFace.GetBaseValue(StudioHardware.PressDepthProperty).Value);
+                    Assert.Equal(before, switchFace.Active);
                     win.MouseUp(center, MouseButton.Left);
-                    win.UpdateLayout();
+                    Assert.False(button.IsPressed);
+                    Assert.Equal(0d, switchFace.GetBaseValue(StudioHardware.PressDepthProperty).Value);
+                    Assert.NotEqual(before, switchFace.Active);
+                    Assert.False(vm.CatalogOpen);
                 }
 
                 ClickSwitch(vm.Pedals[1].ToggleCommand);
@@ -88,6 +468,18 @@ public sealed class AppHeadlessTests
                 Assert.True(vm.Pedals[1].Enabled);
                 Assert.Equal(PedalModel.Phaser, vm.Pedals[2].Settings.Model);
                 Assert.True(vm.Pedals[2].Enabled);
+                bool compressorWasOn = vm.Pedals[0].Compressor;
+                ClickSwitch(vm.Pedals[0].ToggleCompressorCommand);
+                Assert.NotEqual(compressorWasOn, vm.Pedals[0].Compressor);
+
+                var effectSwitch = studio.GetVisualDescendants().OfType<Button>()
+                    .Single(b => b.Command == vm.Pedals[1].ToggleCommand && b.Classes.Contains("stomp"));
+                Assert.True(effectSwitch.Focus());
+                win.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
+                win.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
+                Assert.False(vm.Pedals[1].Enabled);
+                Assert.False(vm.IsPreviewPlaying);
+                vm.Pedals[1].Toggle();
 
                 var surface = studio.FindControl<Canvas>("Surface")!;
                 Point OnBoard(int index) => surface.TranslatePoint(new Point(108 + index * 202, 390), win)!.Value;
@@ -109,8 +501,34 @@ public sealed class AppHeadlessTests
                 Drag(OnBoard(0), OnBoard(0));
                 Assert.True(vm.CatalogOpen);
                 Assert.Equal(0, vm.SelectedSlotIndex);
-                Drag(InCatalog(PedalModel.Flanger), OnBoard(1));
+                var shade = studio.FindControl<Border>("CatalogShade")!;
+                var targets = studio.FindControl<ItemsControl>("CatalogDropTargets")!;
+                var dropMark = studio.FindControl<Border>("DropMark")!;
+                var flanger = InCatalog(PedalModel.Flanger);
+                win.MouseDown(flanger, MouseButton.Left);
+                Assert.False(shade.IsVisible);
+                win.MouseMove(OnBoard(1));
+                win.UpdateLayout();
+                Assert.True(shade.IsVisible);
+                Assert.True(targets.IsVisible);
+                Assert.Equal(5, targets.ItemCount);
+                Assert.True(dropMark.IsVisible);
+                win.MouseUp(OnBoard(1), MouseButton.Left);
+                Assert.False(shade.IsVisible);
+                Assert.False(targets.IsVisible);
+                Assert.False(dropMark.IsVisible);
                 Assert.Equal(PedalModel.Flanger, vm.Pedals[1].Option.Model);
+
+                win.MouseDown(flanger, MouseButton.Left);
+                win.MouseMove(OnBoard(3));
+                Assert.True(shade.IsVisible);
+                win.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+                win.KeyReleaseQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+                Assert.False(shade.IsVisible);
+                Assert.False(targets.IsVisible);
+                win.MouseUp(OnBoard(3), MouseButton.Left);
+                Assert.NotEqual(PedalModel.Flanger, vm.Pedals[3].Option.Model);
+
                 vm.Pedals[1].Dials[0].Value = 2.75f;
                 Drag(InCatalog(PedalModel.Flanger), OnBoard(4));
                 Assert.Equal(PedalModel.Flanger, vm.Pedals[4].Option.Model);
@@ -164,7 +582,8 @@ public sealed class AppHeadlessTests
         string chartsDir = Path.Combine(AppContext.BaseDirectory, "charts");
         try
         {
-            using var vm = new MainWindowViewModel(tempDir, chartsDir);
+            using var audio = new LiveInputBackend();
+            using var vm = new MainWindowViewModel(tempDir, chartsDir, _ => audio);
             var win = new MainWindow { DataContext = vm };
             win.Width = win.MinWidth;
             win.Height = win.MinHeight;
@@ -194,6 +613,8 @@ public sealed class AppHeadlessTests
                 Assert.True(vm.CanLaunchSong);
                 Assert.Equal($"0:00 / {song.DurationText}", vm.PreviewTimeText);
                 vm.OpenSongTuner();
+                Assert.True(vm.IsTunerRunning);
+                Assert.True(audio.IsRunning);
                 Assert.Equal(Tuning.DropD, vm.SelectedTunerPreset);
                 Assert.Equal("D2", vm.GuidedStrings[0].TargetNoteName);
                 foreach (string screen in new[] { "Tuner", "ToneStudio", "Settings", "Calibration" })
@@ -203,6 +624,8 @@ public sealed class AppHeadlessTests
                     using var frame = win.CaptureRenderedFrame();
                     Assert.NotNull(frame);
                 }
+                Assert.Equal(1, audio.StartCount);
+                Assert.False(audio.IsRunning);
             }
             finally
             {
@@ -225,7 +648,8 @@ public sealed class AppHeadlessTests
 
         try
         {
-            using var vm = new MainWindowViewModel(tempDir, chartsDir);
+            using var audio = new LiveInputBackend();
+            using var vm = new MainWindowViewModel(tempDir, chartsDir, _ => audio);
             var win = new MainWindow { DataContext = vm, Width = 1280, Height = 780 };
             win.Show();
 
@@ -267,9 +691,8 @@ public sealed class AppHeadlessTests
             var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.BasicChordsProgression, generateBackingMidi: false);
             vm.PlayingTitle = song.Title;
             vm.PlayingArtist = $"{song.Artist} • {song.Tuning.Name}";
-            vm.LiveScore = 4850;
             vm.LiveCombo = 14;
-            vm.LiveMultiplier = 2;
+            vm.LiveMisses = 2;
             vm.LiveAccuracy = 96.5;
             vm.ActiveScreen = "Play";
             win.Highway.LoadSong(song, song.Events);
@@ -338,10 +761,23 @@ public sealed class AppHeadlessTests
 
             var dummyResult = new SessionResult(5200, 22, 97.5, 5, 20, 2, 0, 0, 0, 0, [], [], null);
             repo.RecordResult(id, dummyResult, "Guitar");
+            repo.RecordResult(id, dummyResult with { AccuracyPercent = 100.0 }, "Demo");
+
+            // Simulate a demo saved by an older build.
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+            {
+                connection.Open();
+                using var legacy = connection.CreateCommand();
+                legacy.CommandText = """
+                    INSERT INTO HighScores (SongId, Score, AccuracyPercent, MaxCombo, Stars, Mode, PlayedUtc)
+                    SELECT SongId, 50000, 100, 100, 5, 'Demo', PlayedUtc FROM HighScores WHERE Mode = 'Guitar'
+                    """;
+                Assert.Equal(1, legacy.ExecuteNonQuery());
+            }
 
             var songs = repo.GetAllSongs("Ode");
             Assert.Single(songs);
-            Assert.Equal(5200, songs[0].BestScore);
+            Assert.Equal(9750, songs[0].BestScore);
             Assert.Equal(5, songs[0].BestStars);
 
             var top = repo.GetTopScores(id);

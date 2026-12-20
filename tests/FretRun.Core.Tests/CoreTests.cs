@@ -66,6 +66,7 @@ public sealed class CoreTests
         };
 
         var judge = new Judge(song, new JudgeOptions());
+        Assert.Equal(100.0, judge.AccuracyPercent);
         for (int i = 0; i < 12; i++)
         {
             var res = judge.EvaluateMonophonicHit(1.0 + i * 0.5 + 0.01, (float)MusicTheory.MidiToHz(40), 0.95f);
@@ -78,6 +79,24 @@ public sealed class CoreTests
         var final = judge.FinalizeSession();
         Assert.Equal(100.0, final.AccuracyPercent, 2);
         Assert.Equal(5, final.Stars);
+        Assert.Equal(10000, final.TotalScore);
+
+        var evaluated = new Judge(song);
+        Assert.Equal(HitGrade.Ok, evaluated.EvaluateMonophonicHit(1.09, (float)MusicTheory.MidiToHz(40), 1)?.Grade);
+        Assert.Equal(100.0, evaluated.AccuracyPercent);
+        var misses = new List<JudgeEvent>();
+        evaluated.AdvanceTime(1.7, misses);
+        Assert.Equal(HitGrade.Miss, Assert.Single(misses).Grade);
+        Assert.Equal(11 * 100d / 12, evaluated.AccuracyPercent, 6);
+        evaluated.SeekToTime(1.5);
+        evaluated.AdvanceTime(1.7, misses);
+        Assert.Equal(11 * 100d / 12, evaluated.AccuracyPercent, 6);
+        Assert.Equal(HitGrade.WrongNote, evaluated.EvaluateMonophonicHit(2.0, (float)MusicTheory.MidiToHz(45), 1)?.Grade);
+        Assert.Equal(10 * 100d / 12, evaluated.AccuracyPercent, 6);
+        var earlyFinish = evaluated.FinalizeSession();
+        Assert.Equal(100d / 12, earlyFinish.AccuracyPercent, 6);
+        Assert.Equal(10, earlyFinish.MissCount);
+        Assert.Equal(1, earlyFinish.WrongNoteCount);
 
         // Wait Mode test
         var waitJudge = new Judge(song, new JudgeOptions(WaitMode: true));

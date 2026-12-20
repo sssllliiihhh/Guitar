@@ -117,7 +117,9 @@ public sealed class SongClock
     /// <summary>
     /// Called strictly from the audio thread once per audio callback buffer.
     /// </summary>
-    public void AdvanceSamples(int frames)
+    public void AdvanceSamples(int frames) => AdvanceSamples(frames, _isWaiting);
+
+    public void AdvanceSamples(int frames, bool waitingAtBlockStart)
     {
         if (frames <= 0)
         {
@@ -127,7 +129,7 @@ public sealed class SongClock
         Interlocked.Add(ref _samplePosition, frames);
         Volatile.Write(ref _lastAdvanceTimestamp, Stopwatch.GetTimestamp());
 
-        if (_isPaused || _isWaiting)
+        if (_isPaused || waitingAtBlockStart)
         {
             return;
         }

@@ -4,7 +4,9 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using FretRun.App.Controls;
+using FretRun.App.Services;
 using FretRun.App.ViewModels;
 using FretRun.Core;
 using FretRun.Engine;
@@ -29,6 +31,15 @@ public sealed partial class MainWindow : Window
     public HighwayControl Highway => GuitarHighway;
 
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
+
+    private void OnConfirmRemoveSong(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { CommandParameter: LibrarySongEntry song } && ViewModel is { } vm)
+        {
+            RemoveSongButton.Flyout?.Hide();
+            vm.RemoveSong(song);
+        }
+    }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
@@ -62,8 +73,9 @@ public sealed partial class MainWindow : Window
     private void OnSessionStarted(GameSession session)
     {
         double videoOffsetSec = (ViewModel?.VideoLatencyOffsetMs ?? 0.0) / 1000.0;
+        var vm = ViewModel;
         GuitarHighway.BindLiveProviders(
-            () => session.Clock.GetInterpolatedSeconds() - videoOffsetSec,
+            () => (vm is { IsGameScrubbing: true } ? vm.PausedSeekSeconds : session.Clock.GetInterpolatedSeconds()) - videoOffsetSec,
             () => session.InputPeakLevel,
             () => session.Clock.IsWaiting);
     }
@@ -81,14 +93,18 @@ public sealed partial class MainWindow : Window
         }
 
         // Do not hijack Space/M when the user is typing inside a TextBox (e.g., search field or SoundFont path).
-        bool typingInTextBox = FocusManager?.GetFocusedElement() is TextBox;
-        if (typingInTextBox)
+        var focused = FocusManager?.GetFocusedElement();
+        if (focused is TextBox)
         {
             return;
         }
 
         if (e.Key == Key.Space)
         {
+            if ((focused is Button button && button.Classes.Contains("stomp")) ||
+                (focused is CheckBox checkBox && checkBox.GetVisualAncestors().OfType<TrackMixerView>().Any()))
+                return;
+
             if (vm.IsCalibrationVisible)
             {
                 vm.RecordVideoCalibrationTap();

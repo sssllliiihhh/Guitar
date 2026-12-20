@@ -27,9 +27,11 @@ public sealed class StudioHardware : Control
         AvaloniaProperty.Register<StudioHardware, bool>(nameof(Active));
     public static readonly StyledProperty<double> LevelProperty =
         AvaloniaProperty.Register<StudioHardware, double>(nameof(Level));
+    public static readonly StyledProperty<double> PressDepthProperty =
+        AvaloniaProperty.Register<StudioHardware, double>(nameof(PressDepth));
 
     static StudioHardware() => AffectsRender<StudioHardware>(PartProperty, AmpProperty,
-        CabinetProperty, ModelProperty, ActiveProperty, LevelProperty);
+        CabinetProperty, ModelProperty, ActiveProperty, LevelProperty, PressDepthProperty);
 
     public HardwarePart Part { get => GetValue(PartProperty); set => SetValue(PartProperty, value); }
     public AmpModel Amp { get => GetValue(AmpProperty); set => SetValue(AmpProperty, value); }
@@ -37,15 +39,16 @@ public sealed class StudioHardware : Control
     public PedalModel Model { get => GetValue(ModelProperty); set => SetValue(ModelProperty, value); }
     public bool Active { get => GetValue(ActiveProperty); set => SetValue(ActiveProperty, value); }
     public double Level { get => GetValue(LevelProperty); set => SetValue(LevelProperty, value); }
+    public double PressDepth { get => GetValue(PressDepthProperty); set => SetValue(PressDepthProperty, value); }
 
     public override void Render(DrawingContext context)
     {
         if (Bounds.Width > 0 && Bounds.Height > 0)
-            context.Custom(new DrawHardware(new Rect(Bounds.Size), Part, Amp, Cabinet, Model, Active, Level));
+            context.Custom(new DrawHardware(new Rect(Bounds.Size), Part, Amp, Cabinet, Model, Active, Level, PressDepth));
     }
 
     private sealed class DrawHardware(Rect bounds, HardwarePart part, AmpModel amp, CabinetModel cabinet,
-        PedalModel model, bool active, double level) : ICustomDrawOperation
+        PedalModel model, bool active, double level, double pressDepth) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => part == HardwarePart.Switch && bounds.Contains(p);
@@ -63,7 +66,7 @@ public sealed class StudioHardware : Control
                 case HardwarePart.Amp: AmplifierArt.Head(paint, amp); break;
                 case HardwarePart.Cabinet: AmplifierArt.Cabinet(paint, cabinet); break;
                 case HardwarePart.Pedalboard: PedalArt.Board(paint); break;
-                case HardwarePart.Switch: PedalArt.Footswitch(paint, active); break;
+                case HardwarePart.Switch: PedalArt.Footswitch(paint, active, (float)pressDepth); break;
                 case HardwarePart.Meter: AmplifierArt.Meter(paint, (float)level); break;
                 case HardwarePart.Pedal:
                 case HardwarePart.Thumbnail:

@@ -62,8 +62,7 @@ public static class TabImporter
     public static Song LoadFromBytes(byte[] bytes, string sourceFormat = "gp", int? trackIndex = null,
         bool generateBackingMidi = true, bool omitSelectedFromBacking = false)
     {
-        var settings = new Settings();
-        var score = ScoreLoader.LoadScoreFromBytes(new Uint8Array(bytes), settings);
+        var score = LoadBinaryScore(bytes, new Settings());
         return ConvertScoreToSong(score, trackIndex, sourceFormat, null, generateBackingMidi, omitSelectedFromBacking);
     }
 
@@ -99,7 +98,14 @@ public static class TabImporter
 
         format = ext.TrimStart('.');
         byte[] data = File.ReadAllBytes(path);
-        return ScoreLoader.LoadScoreFromBytes(new Uint8Array(data), settings);
+        return LoadBinaryScore(data, settings);
+    }
+
+    private static Score LoadBinaryScore(byte[] bytes, Settings settings)
+    {
+        var score = ScoreLoader.LoadScoreFromBytes(new Uint8Array(bytes), settings);
+        LegacyTabText.RestoreCyrillic(score);
+        return score;
     }
 
     private static ImportedScoreInfo BuildScoreInfo(Score score, string format)
@@ -297,11 +303,9 @@ public static class TabImporter
         }
 
         // Generate backing MIDI via AlphaTab MidiFileGenerator (for MeltySynth playback).
-        byte[]? midiBytes = null;
-        if (generateBackingMidi)
-        {
-            midiBytes = TryGenerateBackingMidi(score, omitSelectedFromBacking ? (int)track.Index : null);
-        }
+        var (midiBytes, midiTracks) = generateBackingMidi
+            ? TryGenerateBackingMidi(score, (int)track.Index, omitSelectedFromBacking)
+            : (null, []);
 
         int? midiProgram = track.PlaybackInfo is not null ? (int)track.PlaybackInfo.Program : null;
 
@@ -321,6 +325,7 @@ public static class TabImporter
             SourceFormat = sourceFormat,
             SourcePath = sourcePath,
             BackingMidiBytes = midiBytes,
+            BackingMidiTracks = midiTracks,
             MidiProgram = midiProgram
         };
 
@@ -340,6 +345,7 @@ public static class TabImporter
             SourceFormat = provisionalSong.SourceFormat,
             SourcePath = provisionalSong.SourcePath,
             BackingMidiBytes = provisionalSong.BackingMidiBytes,
+            BackingMidiTracks = provisionalSong.BackingMidiTracks,
             MidiProgram = midiProgram,
             RecommendedPresetId = matchedPreset.Id
         };
@@ -536,7 +542,8 @@ public static class TabImporter
         return null;
     }
 
-    private static byte[]? TryGenerateBackingMidi(Score score, int? omittedTrack)
+    private static (byte[]? Mix, IReadOnlyList<BackingMidiTrack> Tracks) TryGenerateBackingMidi(
+        Score score, int mainTrack, bool omitMain)
     {
         try
         {
@@ -546,24 +553,57 @@ public static class TabImporter
             var generator = new MidiFileGenerator(score, settings, handler);
             generator.Generate();
             // AlphaTab can merge several instruments into one MIDI track. Use
-            // the source event's track ID, retaining tempo and time signatures.
-            if (omittedTrack is int selected)
+            // score track IDs, keeping global timing events in every isolate.
+            var tracks = new List<BackingMidiTrack>();
+            foreach (var track in score.Tracks)
+            {
+                int index = (int)track.Index;
+                bool isMain = index == mainTrack;
+                if (isMain && omitMain) continue;
+
+                var isolated = new MidiFile
+                {
+                    Format = midiFile.Format,
+                    Division = midiFile.Division,
+                    TickShift = midiFile.TickShift
+                };
+                bool hasNotes = false;
+                foreach (var part in midiFile.Tracks)
+                {
+                    var target = new MidiTrack();
+                    foreach (var midiEvent in part.Events)
+                    {
+                        if (midiEvent.Track != index && midiEvent.Type is not (
+                            MidiEventType.TempoChange or MidiEventType.TimeSignature or MidiEventType.EndOfTrack))
+                            continue;
+
+                        target.AddEvent(midiEvent);
+                        hasNotes |= midiEvent.Type == MidiEventType.NoteOn;
+                    }
+                    if (target.Events.Count > 0) isolated.Tracks.Add(target);
+                }
+
+                if (hasNotes)
+                    tracks.Add(new BackingMidiTrack(index, isMain, ToByteArray(isolated.ToBinary())));
+            }
+
+            if (omitMain)
             {
                 foreach (var part in midiFile.Tracks)
                 {
                     var events = part.Events;
                     for (int i = events.Count - 1; i >= 0; i--)
                     {
-                        if (events[i].Track == selected && events[i].Type is MidiEventType.NoteOn or MidiEventType.NoteOff)
+                        if (events[i].Track == mainTrack && events[i].Type is MidiEventType.NoteOn or MidiEventType.NoteOff)
                             events.RemoveAt(i);
                     }
                 }
             }
-            return ToByteArray(midiFile.ToBinary());
+            return (ToByteArray(midiFile.ToBinary()), tracks);
         }
         catch
         {
-            return null;
+            return (null, []);
         }
     }
 

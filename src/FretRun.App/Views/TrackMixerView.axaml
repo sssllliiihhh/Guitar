@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FretRun.App.ViewModels"
+             x:Class="FretRun.App.Views.TrackMixerView"
+             x:DataType="vm:MainWindowViewModel">
+  <StackPanel Spacing="6" MinWidth="190" MaxWidth="320">
+    <CheckBox Content="Аккомпанемент" IsChecked="{Binding BackingEnabled}" />
+    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" IsEnabled="{Binding BackingEnabled}">
+      <TextBlock Text="Громкость фона" FontSize="12" Foreground="{StaticResource Muted}" />
+      <TextBlock Grid.Column="1" Text="{Binding BackingVolume, StringFormat='{}{0:P0}'}" FontSize="12" />
+      <Slider Grid.Row="1" Grid.ColumnSpan="2" Minimum="0" Maximum="1" Value="{Binding BackingVolume}"
+              AutomationProperties.Name="Громкость фона" />
+    </Grid>
+    <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled">
+      <ItemsControl ItemsSource="{Binding BackingTracks}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:BackingTrackOption">
+            <CheckBox IsChecked="{Binding IsAudible, Mode=TwoWay}" AutomationProperties.Name="{Binding Name}">
+              <TextBlock Text="{Binding Name}" TextWrapping="Wrap" />
+            </CheckBox>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </StackPanel>
+</UserControl>

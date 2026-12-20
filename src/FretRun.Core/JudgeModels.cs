@@ -58,7 +58,7 @@ public sealed record MeasureStats(
     int MissCount,
     int WrongCount)
 {
-    public double AccuracyPercent => TotalNotes > 0 ? (HitNotes * 100.0) / TotalNotes : 100.0;
+    public double AccuracyPercent => Judge.AccuracyFromFailures(TotalNotes, MissCount + WrongCount);
 }
 
 public sealed record SectionStats(

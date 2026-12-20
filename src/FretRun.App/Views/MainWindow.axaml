@@ -94,6 +94,12 @@
               <TextBlock Text="Тон и эффекты" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
+          <Button Classes="nav" Classes.active="{Binding IsFreePlayVisible}" Command="{Binding NavigateCommand}" CommandParameter="FreePlay">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <Path Classes="icon" Data="M3 11V15 M7 7V13 M11 4V16 M15 6V12 M19 8V10" />
+              <TextBlock Text="Свободная игра" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
           <Button Classes="nav" Classes.active="{Binding IsTunerVisible}" Command="{Binding NavigateCommand}" CommandParameter="Tuner">
             <StackPanel Orientation="Horizontal" Spacing="12">
               <Path Classes="icon" Data="M2 8V12 M6 4V16 M10 1V19 M14 6V14 M18 8V12" />
@@ -213,7 +219,6 @@
                   <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="13" Foreground="#C6CCD8" VerticalAlignment="Center" HorizontalAlignment="Center" />
                   <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right">
                     <TextBlock Text="{Binding ScoreText}" FontWeight="SemiBold" FontSize="13" Foreground="#C6CCD8" HorizontalAlignment="Right" />
-                    <TextBlock Text="{Binding AccuracyText}" IsVisible="{Binding AccuracyText.Length}" FontSize="11" Foreground="{StaticResource Mint}" HorizontalAlignment="Right" />
                   </StackPanel>
                 </Grid>
               </DataTemplate>
@@ -238,8 +243,10 @@
                 <Path Classes="icon" Fill="{StaticResource Muted}" Data="M5 5H15V15H5Z" />
               </Button>
               <Grid Grid.Column="2" VerticalAlignment="Center">
-                <Slider Minimum="0" Maximum="{Binding PreviewDurationSec}" Value="{Binding PreviewPositionSec}" IsEnabled="{Binding IsPreviewPlaying}" />
-                <ProgressBar Minimum="0" Maximum="100" Value="{Binding PreviewVuLevel}" Height="2" Margin="6,0" VerticalAlignment="Bottom" Foreground="{StaticResource Mint}" />
+                <ctrl:SongSeekSlider Minimum="0" Maximum="{Binding PreviewDurationSec}" Value="{Binding PreviewPositionSec, Mode=TwoWay}"
+                                     IsScrubbing="{Binding IsPreviewScrubbing, Mode=OneWayToSource}" IsEnabled="{Binding IsPreviewPlaying}"
+                                     AutomationProperties.Name="Позиция песни" ToolTip.Tip="Нажмите или потяните для перемотки" />
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding PreviewVuLevel}" Height="2" Margin="6,0" VerticalAlignment="Bottom" Foreground="{StaticResource Mint}" IsHitTestVisible="False" />
               </Grid>
               <TextBlock Grid.Column="3" Text="{Binding PreviewTimeText}" VerticalAlignment="Center" FontSize="12" />
               <ToggleButton Grid.Column="4" Padding="9" CornerRadius="8" IsChecked="{Binding PreviewLoopEnabled}" VerticalAlignment="Center" ToolTip.Tip="Повторять песню">
@@ -266,6 +273,23 @@
               <Border HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="6" Background="#9610111B" Margin="18,14" Padding="8,4">
                 <TextBlock Text="{Binding SelectedSong.SourceFormat}" FontSize="11" FontWeight="SemiBold" />
               </Border>
+              <Button x:Name="RemoveSongButton" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="14" Padding="8"
+                      IsEnabled="{Binding !!SelectedSong}" AutomationProperties.Name="Удалить песню из библиотеки"
+                      ToolTip.Tip="Удалить песню из библиотеки">
+                <Path Classes="icon" Data="M3 5H17 M8 5V3H12V5 M5 5L6 17H14L15 5 M8 8V14 M12 8V14" />
+                <Button.Flyout>
+                  <Flyout Placement="BottomEdgeAlignedRight">
+                    <StackPanel Spacing="8" MaxWidth="260">
+                      <TextBlock Text="Удалить из библиотеки?" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding SelectedSong.Title}" TextWrapping="Wrap" />
+                      <TextBlock Text="Вместе с песней удалятся её рекорды и сохранённый тон." TextWrapping="Wrap"
+                                 Foreground="{StaticResource Muted}" />
+                      <Button Content="Удалить" Click="OnConfirmRemoveSong" CommandParameter="{Binding SelectedSong}"
+                              HorizontalAlignment="Right" />
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
               <StackPanel VerticalAlignment="Bottom" Margin="18,0,18,16" Spacing="4">
                 <TextBlock Text="{Binding SelectedSong.Title}" FontSize="21" FontWeight="Bold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SelectedSong.Title}" />
                 <TextBlock Text="{Binding SelectedSong.Artist}" FontSize="12" Foreground="#E2E4F0" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SelectedSong.Artist}" />
@@ -301,6 +325,9 @@
                     </ComboBox.ItemTemplate>
                   </ComboBox>
                 </Grid>
+                <Expander Header="Фоновые дорожки" Margin="0,8,0,0" IsVisible="{Binding HasBackingTracks}">
+                  <views:TrackMixerView />
+                </Expander>
                 <Grid ColumnDefinitions="100,*,Auto" Margin="0,10,0,0">
                   <TextBlock Text="Сложность" VerticalAlignment="Center" FontSize="13" />
                   <Slider Grid.Column="1" Minimum="1" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding SelectedDifficultyLevel}" />
@@ -332,33 +359,29 @@
       <Grid IsVisible="{Binding IsPlayVisible}" RowDefinitions="Auto,Auto,*">
         <!-- Top HUD -->
         <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10">
-          <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto">
             <StackPanel Grid.Column="0">
               <TextBlock Text="{Binding PlayingTitle}" TextTrimming="CharacterEllipsis" FontSize="18" FontWeight="Bold" Foreground="#F8FAFC" />
               <TextBlock Text="{Binding PlayingArtist}" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Margin="18,0" HorizontalAlignment="Center">
-              <TextBlock Text="ОЧКИ" FontSize="10" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" />
-              <TextBlock Text="{Binding LiveScore}" FontSize="22" FontWeight="Black" Foreground="{StaticResource Mint}" HorizontalAlignment="Center" />
+              <TextBlock Text="РЕЗУЛЬТАТ" FontSize="10" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding LiveAccuracy, StringFormat='{}{0:F2}%'}" FontSize="22" FontWeight="Black" Foreground="{StaticResource Mint}" HorizontalAlignment="Center" />
             </StackPanel>
             <StackPanel Grid.Column="2" Margin="18,0" HorizontalAlignment="Center">
               <TextBlock Text="КОМБО" FontSize="10" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" />
               <TextBlock Text="{Binding LiveCombo}" FontSize="22" FontWeight="Black" Foreground="#64DCA2" HorizontalAlignment="Center" />
             </StackPanel>
             <StackPanel Grid.Column="3" Margin="18,0" HorizontalAlignment="Center">
-              <TextBlock Text="МНОЖИТЕЛЬ" FontSize="10" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" />
-              <TextBlock Text="{Binding LiveMultiplier, StringFormat='x{0}'}" FontSize="22" FontWeight="Black" Foreground="#F59E0B" HorizontalAlignment="Center" />
-            </StackPanel>
-            <StackPanel Grid.Column="4" Margin="18,0" HorizontalAlignment="Center">
-              <TextBlock Text="ТОЧНОСТЬ" FontSize="10" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" />
-              <TextBlock Text="{Binding LiveAccuracy, StringFormat='{}{0:F1}%'}" FontSize="22" FontWeight="Black" Foreground="#E2E8F0" HorizontalAlignment="Center" />
+              <TextBlock Text="ПРОМАХИ" FontSize="10" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding LiveMisses}" FontSize="22" FontWeight="Black" Foreground="#F59E0B" HorizontalAlignment="Center" />
             </StackPanel>
           </Grid>
         </Border>
 
         <!-- Practice / Riff Repeater / Live Tone Switcher Toolbar -->
         <Border Grid.Row="1" Classes="card" Padding="14,12" Margin="0,0,0,12">
-          <Grid RowDefinitions="Auto,Auto" RowSpacing="10">
+          <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
             <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="9">
               <Button Content="{Binding PauseButtonText}" Command="{Binding TogglePauseCommand}" ToolTip.Tip="Пробел или Esc" MinWidth="100" />
               <Button Grid.Column="1" Content="Заново" Command="{Binding RestartSongCommand}" />
@@ -370,7 +393,7 @@
               </Grid>
               <Button Grid.Column="4" Classes="primary" Content="Завершить" Command="{Binding FinishSessionNowCommand}" />
             </Grid>
-            <Grid Grid.Row="1" ColumnDefinitions="Auto,3*,Auto,2*,Auto" ColumnSpacing="10">
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,3*,Auto,2*,Auto,Auto,Auto" ColumnSpacing="10">
               <TextBlock Text="Пресет" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
               <ComboBox Grid.Column="1" ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" HorizontalAlignment="Stretch">
                 <ComboBox.ItemTemplate>
@@ -388,36 +411,56 @@
                 </ComboBox.ItemTemplate>
               </ComboBox>
               <Button Grid.Column="4" Content="{Binding LoopButtonText}" Command="{Binding ToggleRiffRepeaterCommand}" IsEnabled="{Binding !!SelectedSection}" />
+              <Button Grid.Column="5" Content="Фоновые дорожки" IsVisible="{Binding HasBackingTracks}">
+                <Button.Flyout>
+                  <Flyout Placement="BottomEdgeAlignedRight">
+                    <views:TrackMixerView />
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
+              <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6">
+                <TextBlock Text="Строки" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+                <ComboBox x:Name="HighwayRowPicker" ItemsSource="{Binding HighwayRowOptions}"
+                          SelectedItem="{Binding HighwayRowCount, Mode=TwoWay}" AutomationProperties.Name="Число строк дорожки"
+                          ToolTip.Tip="Показать текущий и следующие отрезки песни" />
+              </StackPanel>
+            </Grid>
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="10" IsVisible="{Binding IsPaused}">
+              <ctrl:SongSeekSlider x:Name="GameSeekSlider" Minimum="{Binding PausedSeekStartSec}" Maximum="{Binding PausedSeekEndSec}"
+                                   Value="{Binding PausedSeekSeconds, Mode=TwoWay}" IsScrubbing="{Binding IsGameScrubbing, Mode=OneWayToSource}"
+                                   IsEnabled="{Binding IsSessionActive}" AutomationProperties.Name="Позиция песни в игре"
+                                   ToolTip.Tip="Зажмите левую кнопку мыши и перетащите для перемотки" />
+              <TextBlock Grid.Column="1" Text="{Binding PausedSeekTimeText}" VerticalAlignment="Center" FontSize="12"
+                         Foreground="{StaticResource Muted}" />
             </Grid>
           </Grid>
         </Border>
 
         <!-- SkiaSharp Highway + Mini-Fretboard -->
         <Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
-          <ctrl:HighwayControl x:Name="GuitarHighway" />
+          <ctrl:HighwayControl x:Name="GuitarHighway" RowCount="{Binding HighwayRowCount}" />
         </Border>
       </Grid>
 
-      <views:ToneStudioView IsVisible="{Binding IsToneStudioVisible}" />
+      <views:ToneStudioView IsVisible="{Binding IsStudioVisible}" />
 
       <!-- 4. GUIDED SONG TUNER SCREEN -->
       <ScrollViewer IsVisible="{Binding IsTunerVisible}">
         <Grid RowDefinitions="Auto,Auto,*" RowSpacing="16">
           <TextBlock Classes="title" Text="Тюнер" />
           <Border Grid.Row="1" Classes="card" Padding="14,12">
-            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
-              <Button Classes="primary" Content="{Binding TunerButtonText}" Command="{Binding ToggleTunerCommand}" />
-              <Button Grid.Column="1" Content="{Binding ReferenceButtonText}" Command="{Binding ToggleReferenceToneCommand}" />
-              <Button Grid.Column="2" Content="Строй песни" Command="{Binding LoadSelectedSongTuningIntoTunerCommand}" IsEnabled="{Binding CanLaunchSong}" />
-              <ComboBox Grid.Column="3" ItemsSource="{Binding TuningPresets}" SelectedItem="{Binding SelectedTunerPreset}" HorizontalAlignment="Stretch">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
+              <Button Content="{Binding ReferenceButtonText}" Command="{Binding ToggleReferenceToneCommand}" />
+              <Button Grid.Column="1" Content="Строй песни" Command="{Binding LoadSelectedSongTuningIntoTunerCommand}" IsEnabled="{Binding CanLaunchSong}" />
+              <ComboBox Grid.Column="2" ItemsSource="{Binding TuningPresets}" SelectedItem="{Binding SelectedTunerPreset}" HorizontalAlignment="Stretch">
                 <ComboBox.ItemTemplate>
                   <DataTemplate x:DataType="core:Tuning">
                     <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
                   </DataTemplate>
                 </ComboBox.ItemTemplate>
               </ComboBox>
-              <TextBlock Grid.Column="4" Text="Капо" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
-              <NumericUpDown Grid.Column="5" Minimum="0" Maximum="12" Value="{Binding TunerCapo}" Width="102" />
+              <TextBlock Grid.Column="3" Text="Капо" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+              <NumericUpDown Grid.Column="4" Minimum="0" Maximum="12" Value="{Binding TunerCapo}" Width="102" />
             </Grid>
           </Border>
 
@@ -512,18 +555,19 @@
                 <TextBlock Text="{Binding PlayingTitle}" FontWeight="Bold" FontSize="21" TextTrimming="CharacterEllipsis" />
                 <TextBlock Text="{Binding PlayingArtist}" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
                 <TextBlock Text="{Binding StarsDisplay}" FontSize="24" Foreground="#FFCA73" />
+                <TextBlock Text="Демо · вне рекордов" Foreground="{StaticResource Muted}" IsVisible="{Binding ResultIsDemo}" />
               </StackPanel>
               <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="12,0">
-                <TextBlock Classes="label" Text="ТОЧНОСТЬ" HorizontalAlignment="Right" />
-                <TextBlock Text="{Binding LastResult.AccuracyPercent, StringFormat='{}{0:F1}%'}" FontSize="36" FontWeight="Bold" Foreground="{StaticResource Mint}" />
+                <TextBlock Classes="label" Text="РЕЗУЛЬТАТ" HorizontalAlignment="Right" />
+                <TextBlock Text="{Binding LastResult.AccuracyPercent, StringFormat='{}{0:F2}%'}" FontSize="36" FontWeight="Bold" Foreground="{StaticResource Mint}" />
               </StackPanel>
             </Grid>
           </Border>
           <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="12">
             <Border Grid.Column="0" Classes="card">
               <StackPanel Spacing="5">
-                <TextBlock Classes="label" Text="ОЧКИ" />
-                <TextBlock Text="{Binding LastResult.TotalScore}" FontSize="25" FontWeight="Bold" />
+                <TextBlock Classes="label" Text="ТОЧНЫЕ НОТЫ" />
+                <TextBlock Text="{Binding LastResult.PerfectCount}" FontSize="25" FontWeight="Bold" />
               </StackPanel>
             </Border>
             <Border Grid.Column="1" Classes="card">

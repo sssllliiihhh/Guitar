@@ -15,6 +15,123 @@ public sealed class EngineE2ETests
     private const int SampleRate = 48000;
 
     [Fact]
+    public void PreviewAndGame_BackgroundPlaysAtUsableVolumeWithoutACustomSoundFont()
+    {
+        var song = TabImporter.LoadFromAlphaTex("""
+            \title "Duet"
+            .
+            \track "Lead"
+            :1 0.6
+            \track "Rhythm"
+            :1 0.5
+            """, omitSelectedFromBacking: true);
+        using var player = new SongPreviewPlayer(SampleRate, enableSpeakerOutput: false);
+        player.LoadSong(song, TonePresetLibrary.CleanSparkle);
+        player.SetVolume(0);
+        player.Play();
+
+        var buffer = new float[8192];
+        player.RenderStereoBlock(buffer);
+        float backingRms = MathF.Sqrt(buffer.Average(sample => sample * sample));
+        Assert.InRange(backingRms, 0.015f, 0.22f);
+
+        player.SetBackingTrackMuted(1, true);
+        player.RenderStereoBlock(buffer);
+        Assert.Equal(0f, buffer.Max(Math.Abs));
+
+        player.TogglePause();
+        player.Seek(0.2);
+        player.RenderStereoBlock(buffer);
+        Assert.Equal(0f, buffer.Max(Math.Abs));
+        Assert.Equal(0.2, player.PositionSec, 3);
+
+        player.SetBackingTrackMuted(1, false);
+        player.Play();
+        player.RenderStereoBlock(buffer);
+        Assert.True(buffer.Max(Math.Abs) > 0.001f);
+
+        using var audio = new ManualOutput();
+        using var session = new GameSession(song, new SessionConfig(
+            new AudioConfig(AudioBackendType.File), new JudgeOptions(),
+            MetronomeEnabled: false, GuitarMonitoringEnabled: false, SynthesizeGuitar: true), audio);
+        session.Start();
+        audio.PlayBlocks(8);
+        Assert.InRange(audio.OutputRms, 0.015f, 0.22f);
+        session.SetBackingTrackMuted(1, true);
+        audio.PlayBlocks(1);
+        Assert.Equal(0f, audio.OutputRms);
+    }
+
+    [Theory]
+    [InlineData(36)]
+    [InlineData(42)]
+    [InlineData(49)]
+    public void BackingPlayer_DefaultBankPlaysMidiPercussionWithoutSharpJumps(byte note)
+    {
+        byte[] midi =
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, 13,
+            0, 0x99, note, 100, 0x83, 0x60, 0x89, note, 0, 0, 0xff, 0x2f, 0
+        ];
+        var player = new BackingPlayer(SampleRate);
+        player.LoadMidi(midi);
+        var buffer = new float[8192];
+        player.MixStereo(buffer, isPaused: false);
+        Assert.True(buffer.Max(Math.Abs) > 0.001f);
+        float maxJump = 0f;
+        for (int i = 2; i < buffer.Length; i += 2)
+            maxJump = Math.Max(maxJump, Math.Abs(buffer[i] - buffer[i - 2]));
+        Assert.InRange(maxJump, 0f, 0.16f);
+    }
+
+    [Fact]
+    public void DemoSpeaker_PullsContinuousAudioAndKeepsPositionDuringPause()
+    {
+        StereoRenderCallback? render = null;
+        using var backend = FileBackend.CreateDemoOutput(SampleRate, (_, callback) =>
+        {
+            render = callback;
+            return new ManualSpeaker();
+        });
+        var processor = new PositionProcessor();
+        backend.Start(new AudioConfig(AudioBackendType.File), processor);
+        Assert.NotNull(render);
+
+        var first = new float[502];
+        var second = new float[614];
+        Assert.Equal(first.Length, render(first));
+        Assert.Equal(1f, first[0]);
+        Assert.Equal(251f, first[^1]);
+        backend.IsPaused = true;
+        render(first);
+        Assert.All(first, sample => Assert.Equal(0f, sample));
+        backend.IsPaused = false;
+        Assert.Equal(second.Length, render(second));
+        Assert.Equal(252f, second[0]);
+        Assert.Equal(558f, second[^1]);
+    }
+
+    private sealed class PositionProcessor : IAudioProcessor
+    {
+        public void Process(ReadOnlySpan<float> input, Span<float> output, long samplePos)
+        {
+            for (int i = 0; i < input.Length; i++)
+                output[i * 2] = output[i * 2 + 1] = samplePos + i + 1;
+        }
+    }
+
+    private sealed class ManualSpeaker : IStereoAudioOutput
+    {
+        public int SampleRate => EngineE2ETests.SampleRate;
+        public bool IsPlaying { get; private set; } = true;
+        public void Play() => IsPlaying = true;
+        public void Pause() => IsPlaying = false;
+        public void Stop() => IsPlaying = false;
+        public void Dispose() => Stop();
+    }
+
+    [Fact]
     public void Sampler_ChordStrumsMatchPreviewAcrossAudioBlocksWithoutAllocations()
     {
         var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.BasicChordsProgression, generateBackingMidi: false);
@@ -54,28 +171,190 @@ public sealed class EngineE2ETests
         Assert.True(Math.Abs(cross) < .95 * Math.Sqrt(a * b));
     }
 
-    private sealed class ManualOutput : IAudioBackend
+    private sealed class ManualOutput(int deviceRate = SampleRate) : IAudioBackend
     {
         private IAudioProcessor? _processor;
         private readonly float[] _silent = new float[480];
-        private readonly float[] _output = new float[960];
+        private float[] _output = new float[960];
         private long _position;
         public AudioBackendType BackendType => AudioBackendType.File;
-        public int SampleRate => 48000;
+        public int SampleRate { get; private set; } = EngineE2ETests.SampleRate;
         public double ReportedLatencyMs => 0;
         public bool IsRunning => _processor != null;
+        public float OutputRms => MathF.Sqrt(_output.Average(sample => sample * sample));
+        public float FirstLeft => _output[0];
+        public float LastLeft => _output[^2];
         public IReadOnlyList<AudioDeviceInfo> ListDevices() => [];
-        public void Start(AudioConfig config, IAudioProcessor processor) => _processor = processor;
+        public void Start(AudioConfig config, IAudioProcessor processor)
+        {
+            SampleRate = deviceRate;
+            _processor = processor;
+        }
         public void Stop() => _processor = null;
         public void Dispose() => Stop();
+        public void PlayBlock(ReadOnlySpan<float> input)
+        {
+            if (_output.Length != input.Length * 2)
+                _output = new float[input.Length * 2];
+            _processor!.Process(input, _output, _position);
+            _position += input.Length;
+        }
         public void PlayBlocks(int blocks)
         {
             for (int i = 0; i < blocks; i++)
-            {
-                _processor!.Process(_silent, _output, _position);
-                _position += _silent.Length;
-            }
+                PlayBlock(_silent);
         }
+    }
+
+    [Theory]
+    [InlineData(0.0015)]
+    [InlineData(0.01)]
+    [InlineData(0.40)]
+    public void WaitMode_NoteAtDifferentInputLevelsResumesBackingSmoothly(double amplitude)
+    {
+        const int deviceRate = 44100;
+        var song = TabImporter.LoadFromAlphaTex("""
+            \title "Wait test"
+            \tempo 112
+            .
+            \track "Lead"
+            :4 r 0.6
+            \track "Rhythm"
+            :1 0.5
+            """, omitSelectedFromBacking: true);
+        using var audio = new ManualOutput(deviceRate);
+        using var session = new GameSession(song, new SessionConfig(
+            new AudioConfig(AudioBackendType.File), new JudgeOptions(WaitMode: true),
+            MetronomeEnabled: false, GuitarMonitoringEnabled: false), audio);
+        session.Start();
+        Assert.Equal(deviceRate, session.Clock.SampleRate);
+
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            if (session.Clock.IsWaiting) return true;
+            audio.PlayBlocks(1);
+            Thread.Sleep(2);
+            return session.Clock.IsWaiting;
+        }, TimeSpan.FromSeconds(2)));
+        Assert.True(Math.Abs(audio.LastLeft) > 0.0001f);
+        double waitSec = session.Clock.Seconds;
+        float beforeWait = audio.LastLeft;
+        audio.PlayBlocks(1);
+        Assert.Equal(beforeWait, audio.FirstLeft);
+        audio.PlayBlocks(12);
+        Assert.Equal(0f, audio.OutputRms);
+        Assert.Equal(waitSec, session.Clock.Seconds);
+
+        var note = Assert.Single(song.Events);
+        var input = new float[480 * 12];
+        double hz = MusicTheory.MidiToHz(note.PrimaryMidi);
+        for (int i = 0; i < input.Length; i++)
+            input[i] = (float)(amplitude * Math.Sin(2 * Math.PI * hz * i / deviceRate));
+        audio.PlayBlock(input);
+
+        Assert.True(SpinWait.SpinUntil(() => session.Events.TryPeek(out _) && !session.Clock.IsWaiting,
+            TimeSpan.FromSeconds(2)));
+        Assert.True(session.Events.TryRead(out var hit));
+        Assert.Equal(HitGrade.Perfect, hit.Grade);
+        audio.PlayBlocks(1);
+        Assert.Equal(0f, audio.FirstLeft);
+        Assert.True(audio.OutputRms > 0.001f);
+        Assert.True(session.Clock.Seconds > waitSec);
+    }
+
+    [Theory]
+    [InlineData(0.007)]
+    [InlineData(0.40)]
+    public void WaitMode_RingingStringNeedsAnotherAttackForRepeatedNotes(double amplitude)
+    {
+        var song = TabImporter.LoadFromAlphaTex(". :8 0.6 0.6 0.6 0.6", generateBackingMidi: false);
+        using var audio = new ManualOutput();
+        using var session = new GameSession(song, new SessionConfig(
+            new AudioConfig(AudioBackendType.File), new JudgeOptions(WaitMode: true),
+            MetronomeEnabled: false, BackingEnabled: false, GuitarMonitoringEnabled: false), audio);
+        session.Start();
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            audio.PlayBlocks(1);
+            Thread.Sleep(2);
+            return session.Clock.IsWaiting;
+        }, TimeSpan.FromSeconds(2)));
+
+        double hz = MusicTheory.MidiToHz(song.Events[0].PrimaryMidi);
+        var note = new float[480];
+        for (int block = 0; block < 90; block++)
+        {
+            for (int i = 0; i < note.Length; i++)
+            {
+                double t = (block * note.Length + i) / (double)SampleRate;
+                // A sustained note with changing level, without another pluck.
+                double envelope = 0.75 + 0.25 * Math.Cos(2 * Math.PI * 5 * t);
+                note[i] = (float)(amplitude * envelope * Math.Sin(2 * Math.PI * hz * t));
+            }
+            audio.PlayBlock(note);
+            Thread.Sleep(2);
+        }
+
+        Assert.True(session.Clock.IsWaiting);
+        Assert.True(session.Events.TryRead(out var first));
+        Assert.Equal(0, first.EventIndex);
+        Assert.Equal(HitGrade.Perfect, first.Grade);
+        Assert.False(session.Events.TryRead(out _));
+
+        audio.PlayBlocks(8);
+        var newPluck = new float[480 * 12];
+        SyntheticGuitar.MixPluckedNote(newPluck, 0, newPluck.Length, hz, SampleRate, amplitude: (float)amplitude);
+        audio.PlayBlock(newPluck);
+        Assert.True(SpinWait.SpinUntil(() => session.Events.TryPeek(out _), TimeSpan.FromSeconds(2)));
+        Assert.True(session.Events.TryRead(out var second));
+        Assert.Equal(1, second.EventIndex);
+        Assert.Equal(HitGrade.Perfect, second.Grade);
+    }
+
+    [Fact]
+    public void E2E_NoteNearEndOfTimingWindowCanFinishPitchConfirmation()
+    {
+        var song = TabImporter.LoadFromAlphaTex(". :4 r 0.6", generateBackingMidi: false);
+        var note = Assert.Single(song.Events);
+        var samples = new float[SampleRate * 2];
+        int attack = (int)((note.TimeSec + 0.100) * SampleRate);
+        SyntheticGuitar.MixPluckedNote(samples, attack, SampleRate / 4, MusicTheory.MidiToHz(note.PrimaryMidi), SampleRate);
+
+        using var backend = new FileBackend(samples, SampleRate, realTimePacing: false);
+        using var session = new GameSession(song, new SessionConfig(
+            new AudioConfig(AudioBackendType.File), new JudgeOptions(),
+            MetronomeEnabled: false, BackingEnabled: false), backend);
+        var result = session.RunOfflineToCompletion(backend);
+        Assert.Equal(1, result.OkCount);
+    }
+
+    [Fact]
+    public void Demo_PlaysAndCreditsTheFullChartWithoutDetectingMicrophoneInput()
+    {
+        var song = TabImporter.LoadFromAlphaTex(AlphaTexFixtures.BasicChordsProgression, generateBackingMidi: false);
+        const double speed = 0.6;
+        var silence = new float[(int)((song.DurationSec / speed + 1) * SampleRate)];
+        using var audio = new FileBackend(silence, SampleRate);
+        using var session = new GameSession(song, new SessionConfig(
+            new AudioConfig(AudioBackendType.File), JudgeOptions.FromPreset(DifficultyPreset.Hardcore),
+            Speed: speed, DifficultyLevel: 1, DynamicDifficulty: true,
+            MetronomeEnabled: false, SynthesizeGuitar: true), audio);
+
+        Assert.Equal(song.Events.Count, session.ActiveEvents.Count);
+        Assert.Contains(session.ActiveEvents, note => note.IsChord);
+        var result = session.RunOfflineToCompletion(audio);
+        Assert.Equal(100.0, result.AccuracyPercent);
+        Assert.Equal(song.Events.Count, result.PerfectCount);
+        Assert.Equal(0, result.MissCount);
+        Assert.Equal(0, result.WrongNoteCount);
+        for (int i = 0; i < song.Events.Count; i++)
+        {
+            Assert.True(session.Events.TryRead(out var hit));
+            Assert.Equal(HitGrade.Perfect, hit.Grade);
+            Assert.Equal(i, hit.EventIndex);
+            Assert.Equal(0, hit.TimingErrorMs);
+        }
+        Assert.False(session.Events.TryRead(out _));
     }
 
     [Fact]

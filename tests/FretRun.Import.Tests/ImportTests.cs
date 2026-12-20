@@ -10,6 +10,44 @@ namespace FretRun.Import.Tests;
 public sealed class ImportTests
 {
     [Fact]
+    public void GuitarPro_RepairsLegacyCyrillicTrackNamesWithoutChangingAccentedLatin()
+    {
+        var binary = TabImporter.ExportAlphaTexToGp7Bytes("""
+            \title "Спокойная ночь"
+            \artist "Кино"
+            .
+            \track "Þðèé Êàñïàðÿí"
+            :4 0.6
+            \track "Âèêòîð Öîé"
+            :4 0.5
+            \track "Êëàâèøè"
+            :4 0.4
+            \track "Èãîðü Òèõîìèðîâ"
+            :4 0.3
+            \track "Björk – À bientôt – ÆØÅ"
+            :4 0.2
+            \track "Ударные"
+            :4 0.1
+            """);
+        string path = Path.Combine(Path.GetTempPath(), $"FretRun_TrackNames_{Guid.NewGuid():N}.gp");
+        try
+        {
+            File.WriteAllBytes(path, binary);
+            var info = TabImporter.InspectFile(path);
+            Assert.Equal("Спокойная ночь", info.Title);
+            Assert.Equal("Кино", info.Artist);
+            Assert.Equal(
+                ["Юрий Каспарян", "Виктор Цой", "Клавиши", "Игорь Тихомиров", "Björk – À bientôt – ÆØÅ", "Ударные"],
+                info.Tracks.Select(track => track.Name));
+            Assert.Equal("Виктор Цой", TabImporter.LoadFromBytes(binary, trackIndex: 1, generateBackingMidi: false).TrackName);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void DemoBacking_OnlyOmitsNotesFromTheSelectedGuitar()
     {
         const string score = """
@@ -29,6 +67,24 @@ public sealed class ImportTests
         Assert.True(second.BackingMidiBytes.AsSpan().IndexOf(lowE) >= 0);
         Assert.True(second.BackingMidiBytes.AsSpan().IndexOf(highB) < 0);
         Assert.True(first.BackingMidiBytes.AsSpan().IndexOf(tempo) >= 0);
+
+        var firstBacking = Assert.Single(first.BackingMidiTracks);
+        Assert.Equal(1, firstBacking.Index);
+        Assert.False(firstBacking.IsMain);
+        Assert.True(firstBacking.MidiBytes.AsSpan().IndexOf(highB) >= 0);
+        Assert.True(firstBacking.MidiBytes.AsSpan().IndexOf(lowE) < 0);
+        Assert.True(firstBacking.MidiBytes.AsSpan().IndexOf(tempo) >= 0);
+
+        var live = TabImporter.LoadFromAlphaTex(score, 0);
+        Assert.Collection(live.BackingMidiTracks,
+            main =>
+            {
+                Assert.Equal(0, main.Index);
+                Assert.True(main.IsMain);
+                Assert.True(main.MidiBytes.AsSpan().IndexOf(lowE) >= 0);
+                Assert.True(main.MidiBytes.AsSpan().IndexOf(highB) < 0);
+            },
+            side => Assert.Equal(firstBacking.MidiBytes, side.MidiBytes));
     }
 
     [Fact]

@@ -34,6 +34,7 @@ public sealed class GuitarDspPipeline
     private readonly ChordVerifier _chordVerifier;
 
     private readonly float[] _hopScratch;
+    private readonly float[] _onsetScratch;
     private readonly float[] _history;
     private readonly float[] _analysisWindow;
     private int _historyWrite;
@@ -45,6 +46,10 @@ public sealed class GuitarDspPipeline
     private long _pendingConfirmSample;
     private readonly int _confirmDelaySamples;
     private readonly int _pitchWindowSamples;
+    private int _quietSamples;
+    private bool _quietAttackArmed = true;
+    private readonly float _onsetLevelRelease;
+    private float _onsetLevel;
 
     public GuitarDspPipeline(int sampleRate = 48000, int hopSize = OnsetDetector.DefaultHopSize)
     {
@@ -56,6 +61,7 @@ public sealed class GuitarDspPipeline
         _chordVerifier = new ChordVerifier();
 
         _hopScratch = new float[hopSize];
+        _onsetScratch = new float[hopSize];
         _history = new float[HistorySize];
         _analysisWindow = new float[4096];
 
@@ -63,6 +69,7 @@ public sealed class GuitarDspPipeline
         // median confirmation latency under 40 ms.
         _pitchWindowSamples = Math.Clamp((int)Math.Round(sampleRate * 0.040), 1024, 2048);
         _confirmDelaySamples = (int)Math.Round(sampleRate * 0.037);
+        _onsetLevelRelease = MathF.Exp(-hopSize / (sampleRate * 0.25f));
     }
 
     public int SampleRate => _sampleRate;
@@ -82,7 +89,8 @@ public sealed class GuitarDspPipeline
         out bool hasOnset,
         out OnsetEvent onset,
         out bool hasConfirmedNote,
-        out DetectedNoteEvent confirmedNote)
+        out DetectedNoteEvent confirmedNote,
+        bool acceptSoftAttacks = false)
     {
         hasOnset = false;
         onset = default;
@@ -100,7 +108,51 @@ public sealed class GuitarDspPipeline
 
         _totalSamples = hopStartSamplePos + _hopSize;
 
-        if (_onsetDetector.ProcessHop(_hopScratch, hopStartSamplePos, out var detectedOnset))
+        // Normalize the detector input against its recent level and keep the estimated noise
+        // below the onset detector's RMS threshold.
+        _onsetLevel = MathF.Max(LastRms, _onsetLevel * _onsetLevelRelease);
+        float levelGain = 0.05f / MathF.Max(_onsetLevel, 0.0015f);
+        float noiseGainLimit = 0.0025f / MathF.Max(_preprocessor.NoiseFloorRms, 0.00001f);
+        float gain = MathF.Max(1f, MathF.Min(levelGain, noiseGainLimit));
+        for (int i = 0; i < _hopSize; i++)
+            _onsetScratch[i] = _hopScratch[i] * gain;
+        bool detectedAttack = _onsetDetector.ProcessHop(_onsetScratch, hopStartSamplePos, out var detectedOnset);
+        // A quiet, clean note can rise out of silence with little spectral flux.
+        // Require a quiet interval before this detector can trigger again on a ringing string.
+        float quietThreshold = MathF.Max(0.00035f, _preprocessor.NoiseFloorRms * 1.5f);
+        bool quietAttack = _quietAttackArmed && LastRms >= MathF.Max(0.0006f, quietThreshold * 1.3f);
+        if (LastRms < quietThreshold)
+        {
+            _quietSamples += _hopSize;
+            if (_quietSamples >= _sampleRate / 40)
+            {
+                _quietAttackArmed = true;
+                _quietSamples = 0;
+            }
+        }
+        else
+        {
+            _quietSamples = 0;
+            if (quietAttack) _quietAttackArmed = false;
+        }
+
+        if (!detectedAttack && acceptSoftAttacks && !_hasPendingOnset)
+        {
+            if (_onsetDetector.HasSoftPercussivePeak)
+            {
+                detectedOnset = _onsetDetector.SoftPercussivePeak;
+                detectedAttack = true;
+            }
+            else if (quietAttack)
+            {
+                detectedOnset = new OnsetEvent(hopStartSamplePos, 0f, hopStartSamplePos / (double)_sampleRate);
+                detectedAttack = true;
+            }
+
+            if (detectedAttack) _onsetDetector.AcknowledgeOnset(detectedOnset.SamplePos);
+        }
+
+        if (detectedAttack)
         {
             // If another onset arrived before the previous matured, finalize the previous one immediately.
             if (_hasPendingOnset)
@@ -168,7 +220,7 @@ public sealed class GuitarDspPipeline
         int len = Math.Clamp(windowSamples, 512, _analysisWindow.Length);
         var slice = _analysisWindow.AsSpan(0, len);
         CopyRecentHistory(slice);
-        return _pitchDetector.Detect(slice, _sampleRate);
+        return DetectPitch(slice);
     }
 
     private DetectedNoteEvent ConfirmPendingOnset(long currentEndSample)
@@ -179,7 +231,7 @@ public sealed class GuitarDspPipeline
         var slice = _analysisWindow.AsSpan(0, postAttackAvailable);
         CopyRecentHistory(slice);
 
-        var est = _pitchDetector.Detect(slice, _sampleRate);
+        var est = DetectPitch(slice);
         int midi = est.Hz > 0f ? (int)Math.Round(MusicTheory.HzToMidi(est.Hz)) : 0;
         double latencyMs = (currentEndSample - _pendingOnset.SamplePos) * 1000.0 / _sampleRate;
 
@@ -193,6 +245,40 @@ public sealed class GuitarDspPipeline
             latencyMs);
     }
 
+    private PitchEstimate DetectPitch(Span<float> window)
+    {
+        float peak = 0f;
+        foreach (float sample in window)
+            peak = MathF.Max(peak, MathF.Abs(sample));
+        float scale = MathF.Max(1f, 0.15f / MathF.Max(peak, 0.003f));
+        for (int i = 0; i < window.Length; i++)
+            window[i] *= scale;
+        return _pitchDetector.Detect(window, _sampleRate);
+    }
+
+    public bool HasNewAttack(long onsetSample)
+    {
+        int before = _sampleRate * 16 / 1000;
+        int after = _sampleRate * 20 / 1000;
+        long age = _totalSamples - onsetSample;
+        if (age < after || age + before > HistorySize) return false;
+
+        int start = (_historyWrite - (int)age - before + HistorySize) % HistorySize;
+        double beforeEnergy = 0;
+        for (int i = 0; i < before; i++)
+        {
+            float sample = _history[(start + i) % HistorySize];
+            beforeEnergy += sample * sample;
+        }
+        double attackEnergy = 0;
+        for (int i = 0; i < after; i++)
+        {
+            float sample = _history[(start + before + i) % HistorySize];
+            attackEnergy += sample * sample;
+        }
+        return attackEnergy * before > beforeEnergy * after * 1.8;
+    }
+
     public void Reset()
     {
         _preprocessor.Reset();
@@ -201,6 +287,9 @@ public sealed class GuitarDspPipeline
         _historyWrite = 0;
         _totalSamples = 0;
         _hasPendingOnset = false;
+        _quietSamples = 0;
+        _quietAttackArmed = true;
+        _onsetLevel = 0f;
         LastRms = 0f;
     }
 }

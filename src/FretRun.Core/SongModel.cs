@@ -127,6 +127,9 @@ public sealed class Song
     public string SourceFormat { get; init; } = "alphaTex";
     public string? SourcePath { get; init; }
     public byte[]? BackingMidiBytes { get; init; }
+    public IReadOnlyList<BackingMidiTrack> BackingMidiTracks { get; init; } = [];
     public int? MidiProgram { get; init; }
     public string RecommendedPresetId { get; init; } = TonePresetLibrary.CleanSparkle.Id;
 }
+
+public sealed record BackingMidiTrack(int Index, bool IsMain, byte[] MidiBytes);

@@ -23,6 +23,7 @@ public sealed class SongPreviewPlayer : IDisposable
     private float[] _guitarDi = [];
     private double _durationSec;
     private int _samplePos;
+    private int _seekTarget = -1;
     private volatile bool _isPlaying;
     private volatile bool _isPaused;
     private volatile bool _loopEnabled;
@@ -46,7 +47,14 @@ public sealed class SongPreviewPlayer : IDisposable
     public bool IsPaused => _isPaused;
     public bool LoopEnabled { get => _loopEnabled; set => _loopEnabled = value; }
     public double DurationSec => _durationSec;
-    public double PositionSec => Volatile.Read(ref _samplePos) / (double)_sampleRate;
+    public double PositionSec
+    {
+        get
+        {
+            int target = Volatile.Read(ref _seekTarget);
+            return (target >= 0 ? target : Volatile.Read(ref _samplePos)) / (double)_sampleRate;
+        }
+    }
     public float OutputLevel => _outputLevel;
     public GuitarAmpEngine AmpEngine => _amp;
 
@@ -65,17 +73,21 @@ public sealed class SongPreviewPlayer : IDisposable
 
         _backing.Enabled = enableBacking;
         _backing.Volume = backingVolume;
-        if (!string.IsNullOrWhiteSpace(soundFontPath))
-        {
-            _backing.TryLoadSoundFont(soundFontPath);
-        }
-
-        _backing.LoadMidi(song.BackingMidiBytes);
+        _backing.TryLoadSoundFont(soundFontPath ?? string.Empty);
+        _backing.LoadMidi(song.BackingMidiBytes, song.BackingMidiTracks);
     }
 
     public void SetPreset(GuitarTonePreset preset) => _amp.SetPreset(preset);
 
     public void SetVolume(float volume) => _amp.MonitorVolume = Math.Clamp(volume, 0f, 1.5f);
+
+    public void SetBackingAudio(bool enabled, float volume)
+    {
+        _backing.Enabled = enabled;
+        _backing.Volume = volume;
+    }
+
+    public void SetBackingTrackMuted(int trackIndex, bool muted) => _backing.SetTrackMuted(trackIndex, muted);
 
     public void Play()
     {
@@ -103,8 +115,8 @@ public sealed class SongPreviewPlayer : IDisposable
         if (Volatile.Read(ref _samplePos) >= _guitarDi.Length)
         {
             Volatile.Write(ref _samplePos, 0);
-            _backing.Seek(0.0);
         }
+        if (Volatile.Read(ref _samplePos) == 0) _backing.Seek(0.0);
 
         _isPaused = false;
         _isPlaying = true;
@@ -150,8 +162,7 @@ public sealed class SongPreviewPlayer : IDisposable
         }
 
         int target = Math.Clamp((int)(seconds * _sampleRate), 0, Math.Max(0, _guitarDi.Length - 1));
-        Volatile.Write(ref _samplePos, target);
-        _backing.Seek(target / (double)_sampleRate);
+        Volatile.Write(ref _seekTarget, target);
     }
 
     /// <summary>
@@ -167,7 +178,11 @@ public sealed class SongPreviewPlayer : IDisposable
         }
 
         int frames = stereoOut.Length / 2;
-        int pos = Volatile.Read(ref _samplePos);
+        int pos = Interlocked.Exchange(ref _seekTarget, -1);
+        if (pos >= 0)
+            _backing.Seek(pos / (double)_sampleRate);
+        else
+            pos = Volatile.Read(ref _samplePos);
 
         if (pos >= _guitarDi.Length)
         {
@@ -236,6 +251,7 @@ public sealed class SongPreviewPlayer : IDisposable
         StopSpeakerOut();
         _backing.Stop();
         _amp.Reset();
+        Volatile.Write(ref _seekTarget, -1);
         Volatile.Write(ref _samplePos, 0);
     }
 

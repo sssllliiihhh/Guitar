@@ -3,6 +3,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.VisualTree;
+using FretRun.App.Controls;
 using FretRun.App.ViewModels;
 using Avalonia.Data.Converters;
 using FretRun.Core;
@@ -21,6 +23,8 @@ public sealed partial class ToneStudioView : UserControl
     {
         if (_pointer is not null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed ||
             sender is not Control { DataContext: PedalSlot or PedalOption } control) return;
+        if (e.Source is Visual source && source.GetSelfAndVisualAncestors()
+                .TakeWhile(visual => visual != control).Any(visual => visual is Button or RotaryKnob)) return;
 
         _start = e.GetPosition(Surface);
         _source = control.DataContext;
@@ -32,7 +36,7 @@ public sealed partial class ToneStudioView : UserControl
 
     private void ChooseByKey(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || sender is not Control control) return;
+        if (e.Key != Key.Enter || sender is not Control control || e.Source != control) return;
         Select(control.DataContext);
         e.Handled = true;
     }
@@ -62,7 +66,15 @@ public sealed partial class ToneStudioView : UserControl
         base.OnPointerMoved(e);
         if (e.Pointer != _pointer) return;
         Point pt = e.GetPosition(Surface);
-        if (!DragPreview.IsVisible && ((Vector)(pt - _start)).Length < 5) return;
+        if (!DragPreview.IsVisible)
+        {
+            if (((Vector)(pt - _start)).Length < 5) return;
+            if (_source is PedalOption)
+            {
+                CatalogShade.IsVisible = CatalogDropTargets.IsVisible = true;
+                SelectionMark.Opacity = 0;
+            }
+        }
         Ghost.Model = _source is PedalSlot slot ? slot.Option.Model : ((PedalOption)_source!).Model;
         DragPreview.IsVisible = true;
         Canvas.SetLeft(DragPreview, Math.Clamp(pt.X - 45, 0, 934));
@@ -96,6 +108,8 @@ public sealed partial class ToneStudioView : UserControl
         _pointer = null;
         _source = null;
         DragPreview.IsVisible = DropMark.IsVisible = false;
+        CatalogShade.IsVisible = CatalogDropTargets.IsVisible = false;
+        SelectionMark.Opacity = 1;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -123,4 +137,6 @@ public sealed partial class ToneStudioView : UserControl
         CabinetModel.Bypass => "Без кабинета",
         _ => value?.ToString() ?? ""
     });
+
+    public static readonly FuncValueConverter<bool, double> SwitchDepth = new(pressed => pressed ? 1d : 0d);
 }

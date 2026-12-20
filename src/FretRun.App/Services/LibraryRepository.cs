@@ -17,7 +17,8 @@ public sealed record LibrarySongEntry(
     double DurationSec,
     int BestScore,
     double BestAccuracy,
-    int BestStars)
+    int BestStars,
+    bool HasRecord = false)
 {
     public string DurationText => $"{(int)DurationSec / 60}:{(int)DurationSec % 60:D2}";
     public string TuningLabel => TuningName switch
@@ -26,8 +27,7 @@ public sealed record LibrarySongEntry(
         "Guitar Dropped D Tuning" => "Drop D",
         _ => TuningName
     };
-    public string ScoreText => BestScore > 0 ? BestScore.ToString("N0") : "—";
-    public string AccuracyText => BestAccuracy > 0 ? $"{BestAccuracy:F0}%" : "";
+    public string ScoreText => HasRecord ? $"{BestAccuracy:F1}%" : "—";
 }
 
 public sealed record HighScoreEntry(
@@ -55,7 +55,7 @@ public sealed class LibraryRepository
             "fretrun.db");
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dbPath)) ?? ".");
-        _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString();
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath, ForeignKeys = true }.ToString();
         EnsureSchema();
     }
 
@@ -95,6 +95,10 @@ public sealed class LibraryRepository
                 UpdatedUtc TEXT NOT NULL,
                 FOREIGN KEY(SongId) REFERENCES Songs(Id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS RemovedSongs (
+                SourcePath TEXT PRIMARY KEY NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
     }
@@ -111,7 +115,7 @@ public sealed class LibraryRepository
             try
             {
                 string full = Path.GetFullPath(file);
-                if (!ExistsByPath(full))
+                if (!IsKnownPath(full))
                 {
                     var song = TabImporter.LoadFromFile(full, generateBackingMidi: false);
                     UpsertSong(song, full);
@@ -180,12 +184,15 @@ public sealed class LibraryRepository
 
     public void RecordResult(string songId, SessionResult result, string mode)
     {
+        if (string.Equals(mode, "Demo", StringComparison.OrdinalIgnoreCase)) return;
+
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO HighScores (SongId, Score, AccuracyPercent, MaxCombo, Stars, Mode, PlayedUtc)
-            VALUES ($songId, $score, $acc, $combo, $stars, $mode, $utc)
+            SELECT $songId, $score, $acc, $combo, $stars, $mode, $utc
+            WHERE EXISTS (SELECT 1 FROM Songs WHERE Id = $songId)
             """;
         cmd.Parameters.AddWithValue("$songId", songId);
         cmd.Parameters.AddWithValue("$score", result.TotalScore);
@@ -205,11 +212,12 @@ public sealed class LibraryRepository
         cmd.CommandText = """
             SELECT
                 s.Id, s.Title, s.Artist, s.SourcePath, s.SourceFormat, s.TuningName, s.DurationSec,
-                COALESCE(MAX(h.Score), 0) AS BestScore,
+                CAST(ROUND(COALESCE(MAX(h.AccuracyPercent), 0.0) * 100) AS INTEGER) AS BestScore,
                 COALESCE(MAX(h.AccuracyPercent), 0.0) AS BestAcc,
-                COALESCE(MAX(h.Stars), 0) AS BestStars
+                COALESCE(MAX(h.Stars), 0) AS BestStars,
+                COUNT(h.Id) > 0 AS HasRecord
             FROM Songs s
-            LEFT JOIN HighScores h ON h.SongId = s.Id
+            LEFT JOIN HighScores h ON h.SongId = s.Id AND h.Mode COLLATE NOCASE <> 'Demo'
             WHERE ($q IS NULL OR s.Title LIKE $like OR s.Artist LIKE $like)
             GROUP BY s.Id
             ORDER BY s.Title ASC
@@ -233,7 +241,8 @@ public sealed class LibraryRepository
                 reader.GetDouble(6),
                 reader.GetInt32(7),
                 reader.GetDouble(8),
-                reader.GetInt32(9)));
+                reader.GetInt32(9),
+                reader.GetBoolean(10)));
         }
 
         return list;
@@ -245,10 +254,10 @@ public sealed class LibraryRepository
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, SongId, Score, AccuracyPercent, MaxCombo, Stars, Mode, PlayedUtc
+            SELECT Id, SongId, CAST(ROUND(AccuracyPercent * 100) AS INTEGER), AccuracyPercent, MaxCombo, Stars, Mode, PlayedUtc
             FROM HighScores
-            WHERE SongId = $songId
-            ORDER BY Score DESC
+            WHERE SongId = $songId AND Mode COLLATE NOCASE <> 'Demo'
+            ORDER BY AccuracyPercent DESC, MaxCombo DESC, PlayedUtc DESC
             LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$songId", songId);
@@ -327,12 +336,36 @@ public sealed class LibraryRepository
         cmd.ExecuteNonQuery();
     }
 
-    private bool ExistsByPath(string fullPath)
+    public bool RemoveSong(string songId)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var transaction = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.Parameters.AddWithValue("$songId", songId);
+        cmd.CommandText = """
+            INSERT OR IGNORE INTO RemovedSongs (SourcePath)
+            SELECT SourcePath FROM Songs WHERE Id = $songId
+            """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "DELETE FROM Songs WHERE Id = $songId";
+        bool removed = cmd.ExecuteNonQuery() > 0;
+        transaction.Commit();
+        return removed;
+    }
+
+    private bool IsKnownPath(string fullPath)
     {
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT 1 FROM Songs WHERE SourcePath = $path LIMIT 1";
+        cmd.CommandText = """
+            SELECT 1 FROM Songs WHERE SourcePath = $path
+            UNION ALL
+            SELECT 1 FROM RemovedSongs WHERE SourcePath = $path
+            LIMIT 1
+            """;
         cmd.Parameters.AddWithValue("$path", fullPath);
         return cmd.ExecuteScalar() is not null;
     }

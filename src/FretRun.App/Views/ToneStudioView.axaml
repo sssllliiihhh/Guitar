@@ -24,20 +24,27 @@
       <Setter Property="Padding" Value="0" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Width" Value="64" />
+      <Setter Property="Height" Value="76" />
       <Setter Property="Template">
         <ControlTemplate>
-          <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" Background="Transparent" />
+          <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" Background="Transparent" CornerRadius="7" />
         </ControlTemplate>
       </Setter>
     </Style>
     <Style Selector="Button.stomp:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Background" Value="#22FFFFFF" />
     </Style>
-    <Style Selector="Button.stomp:pointerover">
-      <Setter Property="Opacity" Value="0.85" />
+    <Style Selector="Button.stomp:focus-visible /template/ ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource Mint}" />
+      <Setter Property="BorderThickness" Value="1" />
     </Style>
-    <Style Selector="Button.stomp:pressed">
-      <Setter Property="RenderTransform" Value="translateY(3px)" />
+    <Style Selector="ctrl|StudioHardware.footswitch">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="PressDepth" Duration="0:0:0.10" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
     </Style>
     <Style Selector="Grid.models ComboBox">
       <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -69,22 +76,31 @@
 
   <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="9">
     <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
-      <StackPanel>
+      <StackPanel IsVisible="{Binding IsToneStudioVisible}">
         <TextBlock Classes="title" Text="Тон и эффекты" />
         <TextBlock Text="{Binding ToneStudioSongHeader}" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
       </StackPanel>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+      <TextBlock Classes="title" Text="Свободная игра" IsVisible="{Binding IsFreePlayVisible}" />
+      <StackPanel x:Name="SongStudioActions" Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                  VerticalAlignment="Center" IsVisible="{Binding IsToneStudioVisible}">
         <Button Content="К игре" Command="{Binding NavigateCommand}" CommandParameter="Play" IsVisible="{Binding IsSessionActive}" />
         <Button Content="{Binding PreviewButtonText}" Command="{Binding ToggleSongPreviewCommand}" IsEnabled="{Binding CanLaunchSong}" />
+        <Button Content="Фоновые дорожки" IsVisible="{Binding HasBackingTracks}">
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedRight">
+              <views:TrackMixerView />
+            </Flyout>
+          </Button.Flyout>
+        </Button>
         <Button Command="{Binding StopSongPreviewCommand}" ToolTip.Tip="Остановить" Padding="9">
           <Path Classes="icon" Fill="{StaticResource Muted}" Data="M5 5H15V15H5Z" />
         </Button>
-        <Button Content="{Binding JamButtonText}" Command="{Binding ToggleLiveJamMonitorCommand}" />
         <Button Classes="primary" Content="Сохранить" Command="{Binding SaveToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" />
+        <Button Classes="primary" Content="{Binding JamButtonText}" Command="{Binding ToggleLiveJamMonitorCommand}" />
       </StackPanel>
     </Grid>
     <Border Grid.Row="1" Classes="card" Padding="12,8">
-      <Grid ColumnDefinitions="Auto,2*,Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
+      <Grid ColumnDefinitions="Auto,2*,Auto,Auto,Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="10">
         <TextBlock Text="Пресет" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
         <ComboBox Grid.Column="1" ItemsSource="{Binding FactoryPresets}" SelectedItem="{Binding SelectedFactoryPreset}" HorizontalAlignment="Stretch">
           <ComboBox.ItemTemplate>
@@ -93,11 +109,15 @@
             </DataTemplate>
           </ComboBox.ItemTemplate>
         </ComboBox>
-        <Button Grid.Column="2" Content="Автоподбор" Command="{Binding AutoMatchToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" />
+        <Button Grid.Column="2" Content="Автоподбор" Command="{Binding AutoMatchToneForSelectedSongCommand}" IsEnabled="{Binding CanLaunchSong}" IsVisible="{Binding IsToneStudioVisible}" />
         <CheckBox Grid.Column="3" Content="В колонки" IsChecked="{Binding GuitarMonitoringEnabled}" VerticalAlignment="Center" Margin="6,0" />
         <TextBlock Grid.Column="4" Text="Мастер" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
         <Slider Height="36" Grid.Column="5" Minimum="0" Maximum="1.4" Value="{Binding GuitarMonitorVolume}" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="6" Text="{Binding PreviewTimeText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}" />
+        <TextBlock Grid.Column="6" Text="{Binding PreviewTimeText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}" IsVisible="{Binding IsToneStudioVisible}" />
+        <ctrl:SongSeekSlider Grid.Row="1" Grid.ColumnSpan="7" Minimum="0" Maximum="{Binding PreviewDurationSec}"
+                             Value="{Binding PreviewPositionSec, Mode=TwoWay}" IsScrubbing="{Binding IsPreviewScrubbing, Mode=OneWayToSource}"
+                             IsVisible="{Binding IsPreviewPlaying}" AutomationProperties.Name="Позиция песни"
+                             ToolTip.Tip="Нажмите или потяните для перемотки" />
       </Grid>
     </Border>
     <Grid Grid.Row="2" Classes="models" ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="12">
@@ -154,6 +174,8 @@
           </ItemsControl>
         </Grid>
 
+        <Border x:Name="CatalogShade" Width="1024" Height="256" Background="#A8101217"
+                IsVisible="False" IsHitTestVisible="False" />
         <ctrl:StudioHardware Part="Pedalboard" Canvas.Top="264" Width="1024" Height="264" />
         <ItemsControl x:Name="Slots" Canvas.Left="7" Canvas.Top="278" Width="1010" Height="232" ItemsSource="{Binding Pedals}">
           <ItemsControl.ItemsPanel>
@@ -181,21 +203,35 @@
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
                 <Canvas IsVisible="{Binding Occupied}">
-                  <Button Classes="stomp" Canvas.Left="{Binding SwitchOffset}" Canvas.Top="142" Command="{Binding ToggleCommand}"
+                  <Button x:Name="EffectSwitch" Classes="stomp" Canvas.Left="{Binding SwitchOffset}" Canvas.Top="142" Command="{Binding ToggleCommand}"
                           AutomationProperties.Name="{Binding Option.Name}" ToolTip.Tip="Включить или отключить эффект">
-                    <ctrl:StudioHardware Part="Switch" Active="{Binding Enabled}" Width="64" Height="76" />
+                    <ctrl:StudioHardware Classes="footswitch" Part="Switch" Active="{Binding Enabled}" Width="64" Height="76"
+                                         PressDepth="{Binding #EffectSwitch.IsPressed, Converter={x:Static views:ToneStudioView.SwitchDepth}}" />
                   </Button>
-                  <Button Classes="stomp" IsVisible="{Binding IsDual}" Canvas.Left="94" Canvas.Top="142" Command="{Binding ToggleCompressorCommand}"
+                  <Button x:Name="CompressorSwitch" Classes="stomp" IsVisible="{Binding IsDual}" Canvas.Left="94" Canvas.Top="142" Command="{Binding ToggleCompressorCommand}"
                           AutomationProperties.Name="Компрессор" ToolTip.Tip="Компрессор">
-                    <ctrl:StudioHardware Part="Switch" Active="{Binding Compressor}" Width="64" Height="76" />
+                    <ctrl:StudioHardware Classes="footswitch" Part="Switch" Active="{Binding Compressor}" Width="64" Height="76"
+                                         PressDepth="{Binding #CompressorSwitch.IsPressed, Converter={x:Static views:ToneStudioView.SwitchDepth}}" />
                   </Button>
                 </Canvas>
               </Grid>
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <Border Width="184" Height="244" Canvas.Left="{Binding SelectionLeft}" Canvas.Top="272" CornerRadius="14" IsHitTestVisible="False"
+        <Border x:Name="SelectionMark" Width="184" Height="244" Canvas.Left="{Binding SelectionLeft}" Canvas.Top="272" CornerRadius="14" IsHitTestVisible="False"
                 BorderBrush="{StaticResource Mint}" BorderThickness="2" IsVisible="{Binding CatalogOpen}" />
+        <ItemsControl x:Name="CatalogDropTargets" Canvas.Left="7" Canvas.Top="272" Width="1010" Height="244"
+                      IsVisible="False" IsHitTestVisible="False" ItemsSource="{Binding Pedals}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate><UniformGrid Columns="5" /></ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Border Width="184" Height="244" HorizontalAlignment="Center" CornerRadius="14"
+                      BorderBrush="{StaticResource Mint}" BorderThickness="2" Background="#193FE2BC" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
         <Border x:Name="DropMark" Width="184" Height="244" Canvas.Top="272" CornerRadius="14" IsHitTestVisible="False"
                 BorderBrush="#FFF2BB" Background="#44FFF2BB" BorderThickness="3" IsVisible="False" />
         <Viewbox x:Name="DragPreview" Width="90" Height="122" IsVisible="False" Opacity=".92" IsHitTestVisible="False">

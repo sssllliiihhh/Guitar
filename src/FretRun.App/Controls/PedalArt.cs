@@ -131,17 +131,27 @@ internal static class PedalArt
         }
     }
 
-    public static void Footswitch(StudioPaint p, bool enabled)
+    public static void Footswitch(StudioPaint p, bool enabled, float pressDepth)
     {
         p.Lamp(32, 11, 5.4f, enabled);
+        p.Text(enabled ? "ON" : "OFF", 32, 28, 10, enabled ? 0xFFA8FFCF : 0xFFE1DBCF);
         p.Glow(34, 52, 26, 0xFF000000, 0xBB000000, 0x00000000);
-        p.Disc(32, 47, 19, 0xFF272627);
-        p.Metal(32, 46, 18);
-        p.Disc(32, 46, 14, 0xFF333233);
-        p.Metal(32, 46, 12);
-        p.Disc(32, 44, 10, 0xFF121214);
-        p.Metal(32, 41, 12);
-        p.Disc(32, 41, 10, 0xDDFFFFFF, 1);
-        p.Disc(32, 41, 8, 0x77000000, .6f);
+        p.Disc(32, 53, 19, 0xFF272627);
+        p.Metal(32, 52, 18);
+        p.Disc(32, 52, 14, 0xFF252427);
+        if (pressDepth > 0)
+        {
+            uint glow = (uint)(pressDepth * 220) << 24 | 0x00FFC16C;
+            p.Disc(32, 52, 16, glow, 2);
+        }
+
+        float capY = 46 + 6 * pressDepth;
+        float capRadius = 12 - 2 * pressDepth;
+        p.Metal(32, 52, capRadius);
+        p.Metal(32, capY, capRadius);
+        uint shade = (uint)(pressDepth * 125) << 24;
+        p.Disc(32, capY, capRadius - 1, shade);
+        p.Disc(32, capY, capRadius - 2, 0xDDFFFFFF, 1);
+        p.Disc(32, capY, capRadius - 4, 0x77000000, .6f);
     }
 }

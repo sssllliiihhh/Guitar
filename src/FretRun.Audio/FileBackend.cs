@@ -17,11 +17,19 @@ public sealed class FileBackend : IAudioBackend
     private readonly bool _enableSpeakerOutput;
     private readonly int _chunkSize;
     private bool _outputOnly;
+    private Func<int, StereoRenderCallback, IStereoAudioOutput?> _speakerFactory = StereoAudioOutputFactory.TryCreateAndStart;
 
     // The session schedules the demo notes. Playback ends on the song clock,
     // not when a fixed-length input file runs out.
     public static FileBackend CreateDemoOutput(int sampleRate) =>
-        new([], sampleRate, realTimePacing: true, enableSpeakerOutput: true) { _outputOnly = true };
+        CreateDemoOutput(sampleRate, StereoAudioOutputFactory.TryCreateAndStart);
+
+    internal static FileBackend CreateDemoOutput(int sampleRate, Func<int, StereoRenderCallback, IStereoAudioOutput?> speakerFactory) =>
+        new([], sampleRate, realTimePacing: true, enableSpeakerOutput: true)
+        {
+            _outputOnly = true,
+            _speakerFactory = speakerFactory
+        };
 
     private CancellationTokenSource? _cts;
     private Thread? _thread;
@@ -31,7 +39,7 @@ public sealed class FileBackend : IAudioBackend
     private long _currentPos;
     private long _pendingSeekSample = -1;
 
-    // Pre-allocated stereo output ring for Demo Mode speaker playback
+    // Buffered stereo output for realtime playback of prerecorded input.
     private readonly float[] _outRing = new float[65536];
     private const int OutRingMask = 65535;
     private int _outWrite;
@@ -97,14 +105,25 @@ public sealed class FileBackend : IAudioBackend
 
         Volatile.Write(ref _outWrite, 0);
         Volatile.Write(ref _outRead, 0);
+        Volatile.Write(ref _currentPos, 0);
+        _isPaused = false;
+        _isRunning = true;
 
         if (_enableSpeakerOutput)
         {
-            TryStartSpeakerOutput();
+            if (_outputOnly)
+            {
+                var silentInput = new float[_chunkSize];
+                _speakerOut = _speakerFactory(_sampleRate, output => RenderDemoOutput(processor, silentInput, output));
+                if (_speakerOut is not null) return;
+            }
+            else
+            {
+                _speakerOut = _speakerFactory(_sampleRate, ReadSpeakerOutput);
+            }
         }
 
         _cts = new CancellationTokenSource();
-        _isRunning = true;
 
         var token = _cts.Token;
         _thread = new Thread(() => PumpLoop(processor, token, realTime: _realTimePacing))
@@ -143,9 +162,21 @@ public sealed class FileBackend : IAudioBackend
         }
     }
 
-    private void TryStartSpeakerOutput()
+    private int RenderDemoOutput(IAudioProcessor processor, float[] silentInput, Span<float> buffer)
     {
-        _speakerOut = StereoAudioOutputFactory.TryCreateAndStart(_sampleRate, ReadSpeakerOutput);
+        int samples = buffer.Length;
+        long position = Volatile.Read(ref _currentPos);
+        while (_isRunning && !_isPaused && buffer.Length >= 2)
+        {
+            int frames = Math.Min(silentInput.Length, buffer.Length / 2);
+            processor.Process(silentInput.AsSpan(0, frames), buffer[..(frames * 2)], position);
+            position += frames;
+            buffer = buffer[(frames * 2)..];
+        }
+
+        buffer.Clear();
+        Volatile.Write(ref _currentPos, position);
+        return samples;
     }
 
     private int ReadSpeakerOutput(Span<float> buffer)
@@ -271,6 +302,8 @@ public sealed class FileBackend : IAudioBackend
 
     public void Stop()
     {
+        bool wasDirect = _outputOnly && _speakerOut is not null;
+        _isRunning = false;
         _cts?.Cancel();
         if (_thread is not null && _thread.IsAlive && _thread != Thread.CurrentThread)
         {
@@ -288,7 +321,7 @@ public sealed class FileBackend : IAudioBackend
             _speakerOut = null;
         }
 
-        _isRunning = false;
+        if (wasDirect) PlaybackCompleted?.Invoke();
     }
 
     public void Dispose() => Stop();
