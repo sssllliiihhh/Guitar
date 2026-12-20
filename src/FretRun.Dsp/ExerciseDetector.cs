@@ -60,7 +60,7 @@ public sealed class ExerciseDetector(int sampleRate)
         }
 
         var result = _pipeline.VerifyRecentChord(expected,
-            new ChordVerifyOptions(MinSignalRms: .003f, RequirePitchClasses: true), 4096);
+            new ChordVerifyOptions(MinSignalRms: .003f, WrongStringThreshold: .5f, RequirePitchClasses: true), 4096);
         // In a slow stroke the treble strings may only start ringing after the first window.
         if (!result.IsMatch && _position < _finalCheck)
         {
